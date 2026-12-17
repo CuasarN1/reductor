@@ -9,6 +9,8 @@ from dataclasses import dataclass
 
 import aiohttp
 
+from ductor_bot.infra.strict_proxy import request_proxy
+
 logger = logging.getLogger(__name__)
 
 _PYPI_URL = "https://pypi.org/pypi/ductor/json"
@@ -89,7 +91,7 @@ async def check_pypi(*, fresh: bool = False) -> VersionInfo | None:
     try:
         async with (
             aiohttp.ClientSession(timeout=_TIMEOUT) as session,
-            session.get(_PYPI_URL, headers=headers, params=params) as resp,
+            session.get(_PYPI_URL, headers=headers, params=params, proxy=request_proxy()) as resp,
         ):
             if resp.status != 200:
                 return None
@@ -127,7 +129,7 @@ async def check_github_release(
     """
     current = get_current_version()
     headers = {"Accept": "application/vnd.github+json"}
-    params: dict[str, object] = {"per_page": 20}
+    params: dict[str, str | int] = {"per_page": 20}
     if fresh:
         headers.update({"Cache-Control": "no-cache", "Pragma": "no-cache"})
         params["_"] = str(time.time_ns())
@@ -170,11 +172,11 @@ async def check_github_release(
 async def _fetch_latest_github_release(
     session: aiohttp.ClientSession,
     url: str,
-    params: dict[str, object],
+    params: dict[str, str | int],
     *,
     include_prereleases: bool,
 ) -> dict[str, str] | None:
-    async with session.get(url, params=params) as resp:
+    async with session.get(url, params=params, proxy=request_proxy()) as resp:
         if resp.status != 200:
             return None
         data = await resp.json()
@@ -209,11 +211,11 @@ async def _fetch_latest_github_release(
 async def _fetch_latest_github_tag(
     session: aiohttp.ClientSession,
     url: str,
-    params: dict[str, object],
+    params: dict[str, str | int],
     *,
     include_prereleases: bool,
 ) -> dict[str, str] | None:
-    async with session.get(url, params=params) as resp:
+    async with session.get(url, params=params, proxy=request_proxy()) as resp:
         if resp.status != 200:
             return None
         data = await resp.json()
@@ -254,7 +256,7 @@ async def fetch_changelog(
         try:
             async with (
                 aiohttp.ClientSession(timeout=_TIMEOUT, headers=headers) as session,
-                session.get(url) as resp,
+                session.get(url, proxy=request_proxy()) as resp,
             ):
                 if resp.status != 200:
                     continue

@@ -20,6 +20,7 @@ from ductor_bot.commands import BOT_COMMANDS, MULTIAGENT_SUB_COMMANDS
 from ductor_bot.config import AgentConfig
 from ductor_bot.files.allowed_roots import resolve_allowed_roots
 from ductor_bot.i18n import t
+from ductor_bot.infra.strict_proxy import reject_unsupported
 from ductor_bot.infra.version import get_current_version
 from ductor_bot.messenger.commands import classify_command
 from ductor_bot.messenger.matrix.buttons import ButtonTracker
@@ -91,6 +92,7 @@ class MatrixBot:
         bus: MessageBus | None = None,
         lock_pool: LockPool | None = None,
     ) -> None:
+        reject_unsupported("Matrix transport")
         try:
             from nio import AsyncClient
         except ImportError:

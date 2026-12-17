@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ductor_bot.infra.platform import CREATION_FLAGS as _CREATION_FLAGS
+from ductor_bot.infra.strict_proxy import enabled
 from ductor_bot.infra.version import VersionInfo, _parse_version, check_github_release, check_pypi
 
 if TYPE_CHECKING:
@@ -275,6 +276,9 @@ async def perform_upgrade_pipeline(
     Returns:
         ``(changed, installed_version, output)``
     """
+    if enabled():
+        return False, current_version, "Package upgrade is disabled in AWG strict mode."
+
     outputs: list[str] = []
 
     _ok, output = await _perform_upgrade_impl(target_version=None, force_reinstall=False)

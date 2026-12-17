@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 from ductor_bot.cli.stream_events import StreamEvent
 from ductor_bot.cli.types import CLIResponse, task_id_from_label
+from ductor_bot.infra.strict_proxy import reject_unsupported
 
 if TYPE_CHECKING:
     from ductor_bot.cli.process_registry import ProcessRegistry
@@ -171,6 +172,7 @@ def docker_wrap(
     (set **inside** the container, unlike ``env=`` on the host process).
     """
     if config.docker_container:
+        reject_unsupported("Docker provider execution")
         logger.debug("docker_wrap container=%s", config.docker_container)
         stdin_flag: list[str] = ["-i"] if interactive else []
         working_dir = Path(config.working_dir)

@@ -17,6 +17,7 @@ from ductor_bot.cli.gemini_utils import find_gemini_cli
 from ductor_bot.cli.param_resolver import TaskExecutionConfig
 from ductor_bot.infra.platform import CREATION_FLAGS as _CREATION_FLAGS
 from ductor_bot.infra.process_tree import force_kill_process_tree
+from ductor_bot.infra.strict_proxy import child_environment
 
 logger = logging.getLogger(__name__)
 
@@ -222,7 +223,7 @@ async def execute_one_shot(
 ) -> OneShotExecutionResult:
     """Run one provider CLI command with timeout and normalized status/result."""
     stdin_input = one_shot.stdin_input
-    env = {**os.environ, **one_shot.env_overrides} if one_shot.env_overrides else None
+    env = child_environment({**os.environ, **(one_shot.env_overrides or {})})
     proc = await asyncio.create_subprocess_exec(
         *one_shot.cmd,
         cwd=str(cwd),

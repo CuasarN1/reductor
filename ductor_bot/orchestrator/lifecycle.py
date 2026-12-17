@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from ductor_bot.files.allowed_roots import resolve_allowed_roots
 from ductor_bot.infra.docker import DockerManager
+from ductor_bot.infra.strict_proxy import reject_unsupported
 from ductor_bot.workspace.init import inject_runtime_environment
 from ductor_bot.workspace.paths import DuctorPaths, resolve_paths
 from ductor_bot.workspace.skill_sync import cleanup_ductor_links, sync_bundled_skills, sync_skills
@@ -48,6 +49,7 @@ async def create_orchestrator(
     docker_container = ""
     docker_mgr: DockerManager | None = None
     if config.docker.enabled:
+        reject_unsupported("Docker runtime")
         docker_mgr = DockerManager(config.docker, paths)
         container = await docker_mgr.setup()
         if container:

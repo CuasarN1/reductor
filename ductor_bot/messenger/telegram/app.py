@@ -26,6 +26,7 @@ from ductor_bot.config import AgentConfig
 from ductor_bot.files.allowed_roots import resolve_allowed_roots
 from ductor_bot.i18n import t
 from ductor_bot.infra.restart import EXIT_RESTART, consume_restart_marker
+from ductor_bot.infra.strict_proxy import require_environment
 from ductor_bot.infra.updater import UpdateObserver
 from ductor_bot.infra.version import VersionInfo, get_current_version
 from ductor_bot.log_context import set_log_context
@@ -200,6 +201,7 @@ class TelegramBot:
         self._orchestrator: Orchestrator | None = None
         self._abort_all_callback: Callable[[], Awaitable[int]] | None = None
 
+        require_environment()
         telegram_proxy_url = os.getenv("DUCTOR_TELEGRAM_PROXY_URL", "").strip()
         telegram_session = AiohttpSession(proxy=telegram_proxy_url) if telegram_proxy_url else None
         telegram_proxy_ssl_verify = (

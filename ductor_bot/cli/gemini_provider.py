@@ -31,6 +31,7 @@ from ductor_bot.cli.types import CLIResponse
 from ductor_bot.config import NULLISH_TEXT_VALUES
 from ductor_bot.infra.platform import CREATION_FLAGS as _CREATION_FLAGS
 from ductor_bot.infra.process_tree import force_kill_process_tree
+from ductor_bot.infra.strict_proxy import child_environment
 from ductor_bot.workspace.paths import resolve_paths
 
 if TYPE_CHECKING:
@@ -123,7 +124,7 @@ class GeminiCLI(BaseCLI):
         if system_prompt_path:
             env["GEMINI_SYSTEM_MD"] = system_prompt_path
         self._inject_config_gemini_api_key(env)
-        return env
+        return child_environment(env)
 
     def _inject_config_gemini_api_key(self, env: dict[str, str]) -> None:
         """Inject GEMINI_API_KEY from ductor config when API-key auth mode is active."""

@@ -174,6 +174,9 @@ async def run_bot(config: AgentConfig) -> int:
 
     Returns the exit code from the bot (``0`` = clean, ``42`` = restart requested).
     """
+    from ductor_bot.infra.strict_proxy import require_environment
+
+    require_environment()
     paths = resolve_paths(ductor_home=config.ductor_home)
     _validate_transports(config)
 

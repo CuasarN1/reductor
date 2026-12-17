@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 from typing import Any
 
+from ductor_bot.infra.strict_proxy import child_environment
+
 _SANDBOX_ENV_KEYS = frozenset({"CODEX_SANDBOX_NETWORK_DISABLED"})
 
 
@@ -15,7 +17,7 @@ def antigravity_process_env(base_env: dict[str, str] | None = None) -> dict[str,
     env = dict(os.environ if base_env is None else base_env)
     for key in _SANDBOX_ENV_KEYS:
         env.pop(key, None)
-    return env
+    return child_environment(env)
 
 
 def configured_antigravity_models(home: Path | None = None) -> tuple[str, ...]:

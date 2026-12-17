@@ -12,6 +12,7 @@ from ductor_bot.cli.process_registry import ProcessRegistry
 from ductor_bot.config import AgentConfig, update_config_file_async
 from ductor_bot.infra.file_watcher import FileWatcher
 from ductor_bot.infra.restart import EXIT_RESTART
+from ductor_bot.infra.strict_proxy import publish_app_ready
 from ductor_bot.multiagent.health import AgentHealth
 from ductor_bot.multiagent.models import SubAgentConfig, merge_sub_agent_config
 from ductor_bot.multiagent.registry import AgentRegistry
@@ -369,6 +370,7 @@ class AgentSupervisor:
             if stack.is_main:
                 orch.register_multiagent_commands()
                 stack.bot.set_abort_all_callback(supervisor.abort_all_agents)
+                await asyncio.to_thread(publish_app_ready)
                 supervisor._main_ready.set()
 
             # Wire task hub: set CLI service and register handlers

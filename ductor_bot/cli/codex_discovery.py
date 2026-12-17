@@ -6,10 +6,12 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 from dataclasses import dataclass
 from shutil import which
 
 from ductor_bot.infra.platform import CREATION_FLAGS as _CREATION_FLAGS
+from ductor_bot.infra.strict_proxy import child_environment
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +71,7 @@ async def discover_codex_models(*, deadline: float = DISCOVERY_TIMEOUT) -> list[
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
             creationflags=_CREATION_FLAGS,
+            env=child_environment(dict(os.environ)),
         )
         if process.stdin is None or process.stdout is None:
             logger.warning("Codex app-server spawned without pipes")
