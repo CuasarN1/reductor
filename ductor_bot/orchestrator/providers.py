@@ -273,6 +273,10 @@ class ProviderManager:
         """Resolve a stateless infrastructure router from the current inventory."""
         from ductor_bot.model_policy import SelectedModelTarget
 
+        if provider == "codex":
+            cache = self._codex_cache_fn() if self._codex_cache_fn else None
+            if cache is None or cache.is_hardcoded_fallback:
+                return None
         available = [item for item in self.available_models() if item.provider == provider]
         if not available:
             return None

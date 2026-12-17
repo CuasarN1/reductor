@@ -187,3 +187,11 @@ def test_automatic_execution_default_tracks_discovery() -> None:
     assert resolve_cli_config(config, second).model == "gpt-second"
     mgr = provider(second)
     assert mgr.resolve_runtime_target("auto") == ("gpt-second", "codex")
+
+
+def test_router_does_not_call_hardcoded_fallback_inventory() -> None:
+    from ductor_bot.cli.codex_cache import _FALLBACK_CODEX_MODELS
+
+    cache = CodexModelCache("now", list(_FALLBACK_CODEX_MODELS))
+    assert cache.is_hardcoded_fallback
+    assert provider(cache).resolve_router_target("codex", [], "auto", "low") is None

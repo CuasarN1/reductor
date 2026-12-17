@@ -68,6 +68,13 @@ class CodexModelCache(BaseModelCache):
     def _fallback_models(cls) -> list[CodexModelInfo]:
         return list(_FALLBACK_CODEX_MODELS)
 
+    @property
+    def is_hardcoded_fallback(self) -> bool:
+        """Whether discovery and persisted inventory both failed."""
+        return bool(self.models) and all(
+            any(model is fallback for fallback in _FALLBACK_CODEX_MODELS) for model in self.models
+        )
+
     def get_model(self, model_id: str) -> CodexModelInfo | None:
         """Look up model by ID."""
         for model in self.models:
