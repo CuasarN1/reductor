@@ -496,6 +496,7 @@ class CLIService:
                 # Gemini/Antigravity cannot auto-approve tool calls.
                 permission_mode="default" if router else self._config.permission_mode,
                 reasoning_effort=request.reasoning_effort_override or self._config.reasoning_effort,
+                context_window=request.context_window_override if not router else None,
                 gemini_api_key=self._config.gemini_api_key,
                 docker_container=self._config.docker_container,
                 process_registry=self._process_registry,

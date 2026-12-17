@@ -74,6 +74,7 @@ class BackgroundObserver:
             provider=sub.provider_override if has_session_override else exec_config.provider,
             model=sub.model_override if has_session_override else exec_config.model,
             submitted_at=time.monotonic(),
+            context_window=sub.context_window,
             session_name=sub.session_name,
             resume_session_id=sub.resume_session_id,
         )
@@ -205,6 +206,7 @@ class BackgroundObserver:
                 model_override=bg_task.model or None,
                 provider_override=bg_task.provider or None,
                 reasoning_effort_override=bg_task.reasoning_effort or None,
+                context_window_override=bg_task.context_window,
                 model_selection_origin=bg_task.model_selection_origin,
                 chat_id=bg_task.chat_id,
                 topic_id=bg_task.thread_id,

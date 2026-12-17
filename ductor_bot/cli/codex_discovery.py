@@ -44,6 +44,10 @@ class CodexModelInfo:
     supported_efforts: tuple[str, ...]
     default_effort: str
     is_default: bool
+    is_recommended: bool = False
+    context_window: int | None = None
+    max_context_window: int | None = None
+    effective_context_window_percent: int | None = None
 
 
 DISCOVERY_TIMEOUT = 30.0
@@ -149,4 +153,22 @@ def _parse_model(entry: dict[str, object]) -> CodexModelInfo:
         supported_efforts=efforts or ("medium",),
         default_effort=str(entry.get("defaultReasoningEffort", "medium")),
         is_default=bool(entry.get("isDefault", False)),
+        is_recommended=bool(entry.get("isRecommended", entry.get("recommended", False))),
+        context_window=_positive_int(entry.get("contextWindow", entry.get("context_window"))),
+        max_context_window=_positive_int(
+            entry.get("maxContextWindow", entry.get("max_context_window"))
+        ),
+        effective_context_window_percent=_percent(
+            entry.get(
+                "effectiveContextWindowPercent", entry.get("effective_context_window_percent")
+            )
+        ),
     )
+
+
+def _positive_int(value: object) -> int | None:
+    return value if type(value) is int and value > 0 else None
+
+
+def _percent(value: object) -> int | None:
+    return value if type(value) is int and 0 < value <= 100 else None

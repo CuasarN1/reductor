@@ -458,3 +458,16 @@ changelog_header = "**Changelog v{version}**"
 
 [multiagent]
 async_task_received = "📥 **Tâche asynchrone reçue** de `{sender}`\nSession : `{session}` · ID tâche : `{task_id}`\n\n_{preview}_"
+
+[context]
+invalid_reason = "Use auto, max, or a token count supported by this model."
+label_default = "Default"
+label_maximum = "Maximum"
+label_effective = "effective"
+button_auto = "Auto / model default"
+button_max = "Maximum supported"
+unsupported = "Context selection is available for Codex only."
+unavailable = "Context metadata is unavailable for this model."
+status = "Model: {model}\nChoice: {choice}\n{details}\nUse /context auto, /context max, or /context <tokens>."
+invalid = "Invalid context choice: {reason}"
+updated = "Context choice {choice} saved for {model}; it applies to the next turn."

@@ -41,6 +41,7 @@ class TaskSubmit:
     user_id: int | None = None
     transport: str = "tg"
     model_selection_origin: ModelSelectionOrigin | None = None
+    context_window: int | None = None
 
 
 @dataclass(slots=True)
@@ -72,6 +73,7 @@ class TaskEntry:
     user_id: int | None = None
     transport: str = "tg"
     model_selection_origin: ModelSelectionOrigin = "user"
+    context_window: int | None = None
 
     def to_dict(self) -> dict[str, object]:
         d: dict[str, object] = {
@@ -103,6 +105,7 @@ class TaskEntry:
             "user_id": self.user_id,
             "transport": self.transport,
             "model_selection_origin": self.model_selection_origin,
+            "context_window": self.context_window,
         }
         if self.thread_id is not None:
             d["thread_id"] = self.thread_id
@@ -141,6 +144,7 @@ class TaskEntry:
             user_id=d.get("user_id"),
             transport=d.get("transport", "tg"),
             model_selection_origin=cast("ModelSelectionOrigin", origin),
+            context_window=d.get("context_window"),
         )
 
 

@@ -220,6 +220,7 @@ class TaskHub:
                 model_override=selected.model,
                 thinking_override=selected.reasoning_effort or "",
                 model_selection_origin=(origin if had_explicit_target else "policy"),
+                context_window=submit.context_window,
             )
             return self.submit(routed)
 
@@ -288,7 +289,9 @@ class TaskHub:
         )
         return entry.task_id
 
-    def resume(self, task_id: str, follow_up: str, *, parent_agent: str = "") -> str:
+    def resume(
+        self, task_id: str, follow_up: str, *, parent_agent: str = "", fresh_context: bool = False
+    ) -> str:
         """Resume a completed task's CLI session with a follow-up. Returns task_id."""
         self._check_enabled()
 
@@ -330,7 +333,16 @@ class TaskHub:
         # communicate (ask_parent, TASKMEMORY, no direct user access).
         taskmemory = self._registry.taskmemory_path(entry.task_id)
         full_prompt = follow_up + _RESUME_REMINDER.format(taskmemory_path=taskmemory)
-        self._spawn(entry, full_prompt, entry.thinking, resume_session=entry.session_id)
+        if fresh_context:
+            full_prompt = f"Original task: {entry.original_prompt}\n\nFollow-up: {full_prompt}"
+            entry.session_id = ""
+            self._registry.update_status(task_id, "running", session_id="")
+        self._spawn(
+            entry,
+            full_prompt,
+            entry.thinking,
+            resume_session=None if fresh_context else entry.session_id,
+        )
 
         logger.info(
             "Task resumed id=%s name='%s' provider=%s",
@@ -399,7 +411,15 @@ class TaskHub:
                 thinking=selected.reasoning_effort or "",
             )
             entry.thinking = selected.reasoning_effort or ""
-            return self.resume(task_id, follow_up, parent_agent=parent_agent)
+            fresh_context = entry.context_window != submit.context_window
+            if fresh_context:
+                self._registry.update_status(
+                    task_id, entry.status, context_window=submit.context_window
+                )
+                entry.context_window = submit.context_window
+            return self.resume(
+                task_id, follow_up, parent_agent=parent_agent, fresh_context=fresh_context
+            )
 
     def _spawn(
         self,
@@ -607,6 +627,7 @@ class TaskHub:
                 model_override=entry.model or None,
                 provider_override=entry.provider or None,
                 reasoning_effort_override=thinking or None,
+                context_window_override=entry.context_window,
                 model_selection_origin=(
                     "infrastructure" if resume_session is not None else entry.model_selection_origin
                 ),

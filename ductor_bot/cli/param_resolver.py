@@ -44,6 +44,20 @@ def _validate_task_provider(provider: str) -> None:
     raise DuctorError(msg)
 
 
+def _resolve_auto_model(provider: str, codex_cache: CodexModelCache | None) -> str:
+    """Use a semantic provider default in one-shot execution config."""
+    if provider == "claude":
+        return "sonnet"
+    if provider == "gemini":
+        return "auto"
+    if provider == "codex" and codex_cache is not None:
+        preferred = next((m.id for m in codex_cache.models if m.is_default), None)
+        recommended = next((m.id for m in codex_cache.models if m.is_recommended), None)
+        available = sorted(m.id for m in codex_cache.models)
+        return preferred or recommended or (available[0] if available else "auto")
+    return "auto"
+
+
 @dataclass(frozen=True)
 class TaskOverrides:
     """Per-task configuration overrides from CronJob or WebhookEntry."""
@@ -67,7 +81,7 @@ class TaskExecutionConfig:
     file_access: str
 
 
-def resolve_cli_config(
+def resolve_cli_config(  # noqa: C901
     base_config: AgentConfig,
     codex_cache: CodexModelCache | None,
     *,
@@ -102,6 +116,8 @@ def resolve_cli_config(
 
     # 2. Resolve model
     model = overrides.model or base_config.model
+    if model == "auto":
+        model = _resolve_auto_model(provider, codex_cache)
 
     # 3. Validate model
     if provider == "claude":

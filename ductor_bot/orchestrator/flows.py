@@ -95,7 +95,27 @@ def _make_timeout_controller(orch: Orchestrator, kind: str) -> TimeoutController
     )
 
 
-async def _prepare_normal(
+async def _prepare_context_window(
+    orch: Orchestrator, key: SessionKey, provider: str, model: str
+) -> tuple[int | None, bool]:
+    """Snapshot a Telegram topic choice and validate against current Codex metadata."""
+    if provider != "codex" or key.transport != "tg":
+        return None, False
+    from ductor_bot.orchestrator.context_window import resolve_context_window
+
+    choice, changed = await orch._sessions.prepare_context_choice(key, provider)
+    if choice == "auto":
+        return None, changed
+    cache = orch._observers.codex_cache_obs.get_cache() if orch._observers.codex_cache_obs else None
+    model_info = cache.get_model(model) if cache else None
+    try:
+        return resolve_context_window(choice, model_info), changed
+    except ValueError:
+        logger.warning("Stored context choice no longer valid for model=%s", model)
+        return None, changed
+
+
+async def _prepare_normal(  # noqa: C901, PLR0912, PLR0915
     orch: Orchestrator,
     key: SessionKey,
     text: str,
@@ -125,9 +145,17 @@ async def _prepare_normal(
         # candidate pool is pinned so they cannot lose conversation context or
         # undo a persistent /model switch.
         session_target = None
-        if orch._config.model_policy.router.enabled and has_execution_history:
+        if has_execution_history:
             assert active is not None
-            session_target = SelectedModelTarget(model=active.model, provider=active.provider)
+            if orch._providers.is_available_model(active.provider, active.model):
+                session_target = SelectedModelTarget(model=active.model, provider=active.provider)
+            elif orch._providers.available_models():
+                logger.warning(
+                    "Pinned session model unavailable provider=%s model=%s; selecting new target",
+                    active.provider,
+                    active.model,
+                )
+                await orch._sessions.reset_provider_session(key, active.provider, active.model)
         selected = await orch.select_execution_target(key, text, session_target=session_target)
     if selected is not None:
         requested_model = selected.model
@@ -136,6 +164,11 @@ async def _prepare_normal(
         reasoning_effort_override = selected.reasoning_effort
     else:
         requested_model = model_override or orch._config.model
+        if requested_model == "auto":
+            auto_target = orch.automatic_default_target(key)
+            if auto_target is None:
+                raise ValueError("No available model satisfies the current model policy")
+            requested_model = auto_target.model
         req_provider = orch.models.provider_for(requested_model)
     req_model = requested_model
 
@@ -152,6 +185,12 @@ async def _prepare_normal(
         provider=req_provider,
         model=req_model,
     )
+    context_window, context_changed = await _prepare_context_window(
+        orch, key, req_provider, req_model
+    )
+    if context_changed:
+        session = await orch._sessions.get_active(key) or session
+        is_new = True
     if session.session_id:
         set_log_context(session_id=session.session_id)
     logger.info(
@@ -198,6 +237,7 @@ async def _prepare_normal(
         model_override=req_model,
         provider_override=req_provider,
         reasoning_effort_override=reasoning_effort_override,
+        context_window_override=context_window,
         model_selection_origin=model_selection_origin,
         chat_id=key.chat_id,
         topic_id=key.topic_id,
@@ -840,12 +880,15 @@ async def named_session_flow(  # noqa: PLR0911
         session_name,
         selected.reasoning_effort or "",
     )
+    context_window = await orch.topic_context_window(key, ns.provider, ns.model)
+    orch._named_sessions.set_context_window(key.chat_id, session_name, context_window)
     orch._named_sessions.mark_running(key.chat_id, session_name, text)
     request = AgentRequest(
         prompt=text,
         model_override=ns.model,
         provider_override=ns.provider,
         reasoning_effort_override=selected.reasoning_effort,
+        context_window_override=context_window,
         model_selection_origin="infrastructure",
         chat_id=key.chat_id,
         topic_id=key.topic_id,
@@ -915,12 +958,15 @@ async def named_session_streaming(  # noqa: C901, PLR0911
         session_name,
         selected.reasoning_effort or "",
     )
+    context_window = await orch.topic_context_window(key, ns.provider, ns.model)
+    orch._named_sessions.set_context_window(key.chat_id, session_name, context_window)
     orch._named_sessions.mark_running(key.chat_id, session_name, text)
     request = AgentRequest(
         prompt=text,
         model_override=ns.model,
         provider_override=ns.provider,
         reasoning_effort_override=selected.reasoning_effort,
+        context_window_override=context_window,
         model_selection_origin="infrastructure",
         chat_id=key.chat_id,
         topic_id=key.topic_id,

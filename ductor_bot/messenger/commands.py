@@ -29,6 +29,7 @@ ORCHESTRATOR_COMMANDS: frozenset[str] = frozenset(
     {
         "status",
         "model",
+        "context",
         "memory",
         "cron",
         "access",

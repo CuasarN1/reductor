@@ -67,6 +67,52 @@ async def cmd_model(orch: Orchestrator, key: SessionKey, text: str) -> Orchestra
     return OrchestratorResult(text=result_text)
 
 
+async def cmd_context(orch: Orchestrator, key: SessionKey, text: str) -> OrchestratorResult:
+    """Show or set a persistent context choice for this topic and user."""
+    from ductor_bot.orchestrator.context_window import context_description, resolve_context_window
+
+    session = await orch._sessions.get_active(key)
+    model_id = (
+        session.model
+        if session and session.model != "auto"
+        else (orch.default_model_for_provider(orch._config.provider))
+    )
+    provider = session.provider if session else orch._config.provider
+    if provider != "codex":
+        return OrchestratorResult(text=t("context.unsupported"))
+    cache = orch._observers.codex_cache_obs.get_cache() if orch._observers.codex_cache_obs else None
+    model = cache.get_model(model_id) if cache else None
+    if model is None or model.context_window is None:
+        return OrchestratorResult(text=t("context.unavailable"))
+    parts = text.split(None, 1)
+    current = (
+        session.context_choices.get(str(key.user_id or key.chat_id), "auto") if session else "auto"
+    )
+    if len(parts) == 1:
+        buttons = [
+            [
+                Button(t("context.button_auto"), "cx:auto"),
+                Button(t("context.button_max"), "cx:max"),
+            ]
+        ]
+        maximum = model.max_context_window or model.context_window
+        presets = [value for value in (128_000, 256_000, 512_000) if value <= maximum]
+        buttons.append([Button(f"{value // 1000}k", f"cx:{value}") for value in presets])
+        return OrchestratorResult(
+            text=t(
+                "context.status", model=model_id, choice=current, details=context_description(model)
+            ),
+            buttons=ButtonGrid(buttons),
+        )
+    choice = parts[1].strip().lower()
+    try:
+        resolve_context_window(choice, model)
+    except ValueError:
+        return OrchestratorResult(text=t("context.invalid", reason=t("context.invalid_reason")))
+    await orch._sessions.set_context_choice(key, choice)
+    return OrchestratorResult(text=t("context.updated", choice=choice, model=model_id))
+
+
 async def cmd_memory(orch: Orchestrator, key: SessionKey, _text: str) -> OrchestratorResult:
     """Handle /memory."""
     logger.info("Memory requested")

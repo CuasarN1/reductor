@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from ductor_bot.cli.codex_cache_observer import CodexCacheObserver
     from ductor_bot.cli.service import CLIService
     from ductor_bot.config import AgentConfig
+    from ductor_bot.model_policy import SelectedModelTarget
 
 logger = logging.getLogger(__name__)
 
@@ -177,6 +178,15 @@ class ProviderManager:
     def resolve_runtime_target(self, requested_model: str | None = None) -> tuple[str, str]:
         """Resolve requested model to the effective ``(model, provider)`` pair."""
         model_name = requested_model or self._config.model
+        if model_name == "auto":
+            provider = self._config.provider
+            default = self.default_model_for_provider(provider)
+            if not default:
+                choices = sorted(
+                    item.model for item in self.available_models() if item.provider == provider
+                )
+                default = choices[0] if choices else "auto"
+            return default, provider
         return model_name, self._models.provider_for(model_name)
 
     def is_known_model(self, candidate: str) -> bool:
@@ -233,15 +243,22 @@ class ProviderManager:
             result.extend(AvailableModel(provider, model) for model in models)
         return tuple(result)
 
-    def default_model_for_provider(self, provider: str) -> str:
+    def default_model_for_provider(self, provider: str) -> str:  # noqa: PLR0911
         """Return the default model ID for a provider, or empty string if unknown."""
         if provider == "claude":
-            return self._config.model if self._config.provider == "claude" else "sonnet"
+            return (
+                self._config.model
+                if self._config.provider == "claude" and self._config.model != "auto"
+                else "sonnet"
+            )
         if provider == "codex":
             codex = self._codex_cache_fn() if self._codex_cache_fn else None
             if codex:
                 for m in codex.models:
                     if m.is_default:
+                        return m.id
+                for m in codex.models:
+                    if m.is_recommended:
                         return m.id
             return ""
         if provider == "gemini":
@@ -249,6 +266,41 @@ class ProviderManager:
         if provider == "antigravity":
             return "antigravity-default"
         return ""
+
+    def resolve_router_target(
+        self, provider: str, candidates: list[str], legacy_pin: str, effort: str
+    ) -> SelectedModelTarget | None:
+        """Resolve a stateless infrastructure router from the current inventory."""
+        from ductor_bot.model_policy import SelectedModelTarget
+
+        available = [item for item in self.available_models() if item.provider == provider]
+        if not available:
+            return None
+        by_id = {item.model: item for item in available}
+        preferred = [*candidates]
+        if legacy_pin != "auto":
+            preferred.append(legacy_pin)
+        preferred.append(self.default_model_for_provider(provider))
+        preferred.extend(sorted(by_id))
+        for model in preferred:
+            item = by_id.get(model)
+            if item is None:
+                continue
+            chosen_effort = None
+            if provider == "codex":
+                if not item.reasoning_efforts:
+                    continue
+                chosen_effort = (
+                    effort if effort in item.reasoning_efforts else item.reasoning_efforts[0]
+                )
+            logger.info(
+                "Router target resolved provider=%s model=%s effort=%s",
+                provider,
+                model,
+                chosen_effort,
+            )
+            return SelectedModelTarget(model, provider, chosen_effort)
+        return None
 
     def resolve_session_directive(self, key: str) -> tuple[str, str] | None:
         """Resolve a ``@key`` directive to ``(provider, model)`` or ``None``.

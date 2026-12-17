@@ -50,6 +50,7 @@ from ductor_bot.orchestrator.access_admin import (
     is_access_config_change_request,
 )
 from ductor_bot.orchestrator.commands import (
+    cmd_context,
     cmd_cron,
     cmd_diagnose,
     cmd_memory,
@@ -301,19 +302,40 @@ class Orchestrator:
         self._task_hub = hub
         hub.start_maintenance()
 
+    async def topic_context_window(self, key: SessionKey, provider: str, model: str) -> int | None:
+        """Resolve a validated topic choice for a new Codex request."""
+        if key.transport != "tg" or provider != "codex":
+            return None
+        from ductor_bot.orchestrator.context_window import resolve_context_window
+
+        session = await self._sessions.get_active(key)
+        choice = (
+            session.context_choices.get(str(key.user_id or key.chat_id), "auto")
+            if session
+            else "auto"
+        )
+        if choice == "auto":
+            return None
+        cache = (
+            self._observers.codex_cache_obs.get_cache() if self._observers.codex_cache_obs else None
+        )
+        model_info = cache.get_model(model) if cache else None
+        return resolve_context_window(choice, model_info)
+
     async def route_task_submit(
         self,
         submit: TaskSubmit,
         session_target: SelectedModelTarget | None,
     ) -> SelectedModelTarget:
         """Apply this agent's router and model policy to TaskHub work."""
-        return await self.resolve_policy_execution_target(
-            SessionKey(
-                chat_id=submit.chat_id,
-                topic_id=submit.thread_id,
-                user_id=submit.user_id,
-                transport=submit.transport,
-            ),
+        key = SessionKey(
+            chat_id=submit.chat_id,
+            topic_id=submit.thread_id,
+            user_id=submit.user_id,
+            transport=submit.transport,
+        )
+        selected = await self.resolve_policy_execution_target(
+            key,
             submit.prompt,
             provider_override=submit.provider_override or None,
             model_override=submit.model_override or None,
@@ -326,6 +348,11 @@ class Orchestrator:
             ),
             session_target=session_target,
         )
+        if submit.user_id is not None:
+            submit.context_window = await self.topic_context_window(
+                key, selected.provider, selected.model
+            )
+        return selected
 
     async def route_task_overrides(
         self,
@@ -391,7 +418,41 @@ class Orchestrator:
         """Public access to the model registry (delegates to ProviderManager)."""
         return self._providers.models
 
-    async def select_execution_target(
+    def automatic_default_target(self, key: SessionKey) -> SelectedModelTarget | None:
+        """Choose a currently available, policy-approved model for a fresh session."""
+        user_id = subject_id_for_key(key)
+        provider = self._config.provider
+        configured = self._config.model
+        available = self._providers.available_models()
+        by_model = {(item.provider, item.model): item for item in available}
+        preferred = []
+        if configured != "auto":
+            preferred.append((self.models.provider_for(configured), configured))
+        preferred.append((provider, self.default_model_for_provider(provider)))
+        preferred.extend(sorted(by_model))
+        for pair in preferred:
+            item = by_model.get(pair)
+            if item is None or not is_model_allowed(
+                self._config, user_id, item.model, provider=item.provider
+            ):
+                continue
+            effort = None
+            if item.provider == "codex":
+                efforts = filter_allowed_reasoning_efforts(
+                    self._config, user_id, item.reasoning_efforts
+                )
+                if not efforts:
+                    continue
+                effort = (
+                    self._config.reasoning_effort
+                    if self._config.reasoning_effort in efforts
+                    else efforts[0]
+                )
+            logger.info("Automatic execution target provider=%s model=%s", *pair)
+            return SelectedModelTarget(item.model, item.provider, effort)
+        return None
+
+    async def select_execution_target(  # noqa: C901
         self,
         key: SessionKey,
         prompt: str,
@@ -411,9 +472,18 @@ class Orchestrator:
                 self._config,
                 user_id,
                 prompt,
-                default_model=self._config.model,
+                default_model=(
+                    self.default_model_for_provider(self._config.provider)
+                    if self._config.model == "auto"
+                    else self._config.model
+                ),
                 provider_for=self.models.provider_for,
             )
+        if fallback is None or (
+            self._providers.available_models()
+            and not self._providers.is_available_model(fallback.provider, fallback.model)
+        ):
+            fallback = self.automatic_default_target(key)
         router = self._config.model_policy.router
         if not router.enabled:
             return fallback
@@ -460,12 +530,11 @@ class Orchestrator:
                 provider=only.provider,
                 reasoning_effort=(only.reasoning_efforts[0] if only.reasoning_efforts else None),
             )
-        if not self._providers.is_available_model(router.provider, router.model):
-            logger.warning(
-                "Model router target unavailable provider=%s model=%s; using fallback",
-                router.provider,
-                router.model,
-            )
+        router_target = self._providers.resolve_router_target(
+            router.provider, router.candidates, router.model, router.reasoning_effort
+        )
+        if router_target is None:
+            logger.warning("Model router inventory unavailable; using deterministic fallback")
             return fallback
 
         selected = await classify_model_target(
@@ -473,6 +542,7 @@ class Orchestrator:
             router,
             prompt,
             tuple(candidates),
+            router_target=router_target,
             chat_id=key.chat_id,
             topic_id=key.topic_id,
             user_id=key.user_id,
@@ -790,6 +860,8 @@ class Orchestrator:
         reg.register_async("/status", cmd_status)
         reg.register_async("/model", cmd_model)
         reg.register_async("/model ", cmd_model)
+        reg.register_async("/context", cmd_context)
+        reg.register_async("/context ", cmd_context)
         reg.register_async("/memory", cmd_memory)
         reg.register_async("/cron", cmd_cron)
         reg.register_async("/diagnose", cmd_diagnose)
@@ -966,6 +1038,12 @@ class Orchestrator:
             reasoning_effort=selected.reasoning_effort or "",
             user_id=request.user_id,
         )
+        context_window = await self.topic_context_window(
+            SessionKey.telegram(chat_id, request.thread_id, request.user_id),
+            selected.provider,
+            selected.model,
+        )
+        self._named_sessions.set_context_window(chat_id, ns.name, context_window)
         exec_config = resolve_cli_config(self._config, self._observers.codex_cache)
         sub = BackgroundSubmit(
             chat_id=chat_id,
@@ -976,6 +1054,7 @@ class Orchestrator:
             reasoning_effort_override=selected.reasoning_effort or "",
             model_selection_origin=model_selection_origin,
             session_name=ns.name,
+            context_window=context_window,
             provider_override=selected.provider,
             model_override=selected.model,
         )
@@ -1030,6 +1109,10 @@ class Orchestrator:
             selected.reasoning_effort or "",
         )
 
+        context_window = await self.topic_context_window(
+            SessionKey.telegram(chat_id, thread_id, effective_user_id), ns.provider, ns.model
+        )
+        self._named_sessions.set_context_window(chat_id, session_name, context_window)
         self._named_sessions.mark_running(chat_id, session_name, prompt)
         exec_config = resolve_cli_config(self._config, self._observers.codex_cache)
         sub = BackgroundSubmit(
@@ -1041,6 +1124,7 @@ class Orchestrator:
             reasoning_effort_override=selected.reasoning_effort or "",
             model_selection_origin="infrastructure",
             session_name=session_name,
+            context_window=context_window,
             resume_session_id=ns.session_id,
             provider_override=ns.provider,
             model_override=ns.model,

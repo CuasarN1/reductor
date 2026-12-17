@@ -57,6 +57,7 @@ QUICK_COMMANDS: frozenset[str] = frozenset(
         "/cron",
         "/diagnose",
         "/model",
+        "/context",
         "/showfiles",
         "/sessions",
         "/tasks",

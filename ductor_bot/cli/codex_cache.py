@@ -100,6 +100,10 @@ class CodexModelCache(BaseModelCache):
                     "supported_efforts": list(m.supported_efforts),
                     "default_effort": m.default_effort,
                     "is_default": m.is_default,
+                    "is_recommended": m.is_recommended,
+                    "context_window": m.context_window,
+                    "max_context_window": m.max_context_window,
+                    "effective_context_window_percent": m.effective_context_window_percent,
                 }
                 for m in self.models
             ],
@@ -116,6 +120,10 @@ class CodexModelCache(BaseModelCache):
                 supported_efforts=tuple(m["supported_efforts"]),
                 default_effort=m["default_effort"],
                 is_default=m["is_default"],
+                is_recommended=m.get("is_recommended", False),
+                context_window=m.get("context_window"),
+                max_context_window=m.get("max_context_window"),
+                effective_context_window_percent=m.get("effective_context_window_percent"),
             )
             for m in data["models"]
         ]

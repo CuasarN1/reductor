@@ -262,7 +262,8 @@ class ModelRouterConfig(BaseModel):
 
     enabled: bool = False
     provider: str = "codex"
-    model: str = "gpt-6-luna"
+    model: str = "auto"
+    candidates: list[str] = Field(default_factory=list)
     reasoning_effort: str = "low"
     timeout_seconds: float = Field(default=30.0, gt=0)
     max_prompt_chars: int = Field(default=12000, ge=256)

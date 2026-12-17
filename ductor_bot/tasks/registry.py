@@ -127,6 +127,7 @@ class TaskRegistry:
             user_id=submit.user_id,
             transport=submit.transport,
             model_selection_origin=submit.model_selection_origin or "infrastructure",
+            context_window=submit.context_window,
         )
         self._entries[task_id] = entry
 

@@ -97,6 +97,8 @@ class SessionData:
     created_at: str
     last_active: str
     provider_sessions: dict[str, ProviderSessionData] = field(default_factory=dict)
+    context_choices: dict[str, str] = field(default_factory=dict)
+    applied_context: dict[str, str] = field(default_factory=dict)
 
     def __init__(self, chat_id: int, **raw: object) -> None:
         """Create session data from current or legacy serialized fields."""
@@ -108,6 +110,8 @@ class SessionData:
         created_at = _as_str(raw.pop("created_at", ""), default="")
         last_active = _as_str(raw.pop("last_active", ""), default="")
         provider_sessions = _as_mapping(raw.pop("provider_sessions", None))
+        context_choices = _as_mapping(raw.pop("context_choices", None))
+        applied_context = _as_mapping(raw.pop("applied_context", None))
 
         # Backward compatibility for old JSON/tests.
         session_id = _as_optional_str(raw.pop("session_id", None))
@@ -138,6 +142,8 @@ class SessionData:
                 total_tokens=total_tokens or 0,
             )
         self.provider_sessions = migrated
+        self.context_choices = {str(k): str(v) for k, v in (context_choices or {}).items()}
+        self.applied_context = {str(k): str(v) for k, v in (applied_context or {}).items()}
 
         if raw:
             logger.warning("SessionData: unknown keys ignored: %s", list(raw.keys()))
@@ -335,11 +341,48 @@ class SessionManager:
             provider=prov,
             model=model_name,
             provider_sessions={},
+            context_choices=existing.context_choices if existing else {},
+            applied_context=existing.applied_context if existing else {},
         )
         sessions[skey] = new
         await self._save(sessions)
         logger.info("Session created provider=%s model=%s", prov, model_name)
         return new, True
+
+    async def set_context_choice(self, key: SessionKey, choice: str) -> None:
+        """Persist a per-topic and per-user choice without touching turn activity."""
+        async with self._lock:
+            sessions = await self._load()
+            session = sessions.get(key.storage_key)
+            if session is None:
+                session = SessionData(
+                    chat_id=key.chat_id,
+                    transport=key.transport,
+                    topic_id=key.topic_id,
+                    provider=self._config.provider,
+                    model=self._config.model,
+                )
+                sessions[key.storage_key] = session
+            session.context_choices[str(key.user_id or key.chat_id)] = choice
+            await self._save(sessions)
+
+    async def prepare_context_choice(self, key: SessionKey, provider: str) -> tuple[str, bool]:
+        """Snapshot choice for a turn; split Codex history when the window changes."""
+        async with self._lock:
+            sessions = await self._load()
+            session = sessions.get(key.storage_key)
+            if session is None:
+                return "auto", False
+            user = str(key.user_id or key.chat_id)
+            choice = session.context_choices.get(user, "auto")
+            previous = session.applied_context.get(provider, "auto")
+            changed = provider == "codex" and choice != previous
+            if changed:
+                session.clear_provider_session(provider)
+                logger.info("Codex context changed; starting fresh provider session")
+            session.applied_context[provider] = choice
+            await self._save(sessions)
+            return choice, changed
 
     async def get_active(self, key: SessionKey) -> SessionData | None:
         """Return the current session for *key* without creating one."""
@@ -374,6 +417,9 @@ class SessionManager:
             provider=prov,
             model=model_name,
             provider_sessions={},
+            context_choices=sessions[key.storage_key].context_choices
+            if key.storage_key in sessions
+            else {},
         )
         sessions[key.storage_key] = new
         await self._save(sessions)

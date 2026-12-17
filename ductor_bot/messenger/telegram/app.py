@@ -142,7 +142,7 @@ def _build_help_text() -> str:
         SEP,
         f"{t('help.cat_daily')}\n{_help_line('new')}\n{_help_line('reset')}\n{_help_line('stop')}\n"
         f"{_help_line('interrupt')}\n{_help_line('stop_all')}\n"
-        f"{_help_line('model')}\n{_help_line('status')}\n{_help_line('memory')}",
+        f"{_help_line('model')}\n{_help_line('context')}\n{_help_line('status')}\n{_help_line('memory')}",
         f"{t('help.cat_automation')}\n{_help_line('session')}\n{_help_line('tasks')}\n"
         f"{_help_line('cron')}\n{_help_line('access')}",
         f"{t('help.cat_multiagent')}\n{_help_line('agent_commands')}",
@@ -1312,6 +1312,19 @@ class TelegramBot:
     ) -> bool:
         """Handle known callback namespaces. Returns True when handled."""
         if await self._route_prefix_callback(key, message_id, data, thread_id=thread_id):
+            return True
+
+        if data.startswith("cx:") and self._orch is not None:
+            from ductor_bot.orchestrator.commands import cmd_context
+            from ductor_bot.orchestrator.selectors.models import SelectorResponse
+
+            result = await cmd_context(self._orch, key, f"/context {data[3:]}")
+            await edit_selector_response(
+                self._bot,
+                key.chat_id,
+                message_id,
+                SelectorResponse(text=result.text, buttons=result.buttons),
+            )
             return True
 
         from ductor_bot.orchestrator.selectors.model_selector import is_model_selector_callback

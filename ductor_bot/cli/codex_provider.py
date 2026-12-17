@@ -126,6 +126,21 @@ class CodexCLI(BaseCLI):
             return ["--full-auto"]
         return ["--sandbox", cfg.sandbox_mode]
 
+    def _context_flags(self) -> list[str]:
+        """Use Codex's typed config keys, keeping compaction below the window."""
+        window = self._config.context_window
+        if window is None:
+            return []
+        if window <= 0:
+            raise ValueError("Invalid context window")
+        compact = window * 9 // 10
+        return [
+            "-c",
+            f"model_context_window={window}",
+            "-c",
+            f"model_auto_compact_token_limit={compact}",
+        ]
+
     def _build_resume_command(self, session_id: str, *, json_output: bool) -> list[str]:
         """Build command to resume an existing Codex session."""
         cfg = self._config
@@ -137,6 +152,7 @@ class CodexCLI(BaseCLI):
         # /model changes apply on resume, matching Claude's per-turn --model.
         if cfg.model:
             cmd += ["--model", cfg.model]
+        cmd += self._context_flags()
         cmd += ["--", session_id]
         cmd.append("-")
         return cmd
@@ -164,6 +180,7 @@ class CodexCLI(BaseCLI):
             cmd += ["--model", cfg.model]
         if cfg.reasoning_effort and cfg.reasoning_effort != "default":
             cmd += ["-c", f"model_reasoning_effort={cfg.reasoning_effort}"]
+        cmd += self._context_flags()
         if cfg.instructions:
             cmd += ["--instructions", cfg.instructions]
         for img in cfg.images:

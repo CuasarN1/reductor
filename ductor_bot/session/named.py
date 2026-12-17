@@ -145,6 +145,7 @@ class NamedSession:
     transport: str = "tg"
     reasoning_effort: str = ""
     user_id: int | None = None
+    context_window: int | None = None
 
 
 def _session_from_dict(data: dict[str, Any]) -> NamedSession:
@@ -163,6 +164,7 @@ def _session_from_dict(data: dict[str, Any]) -> NamedSession:
         transport=str(data.get("transport", "tg")),
         reasoning_effort=str(data.get("reasoning_effort", "")),
         user_id=(int(data["user_id"]) if data.get("user_id") is not None else None),
+        context_window=data.get("context_window"),
     )
 
 
@@ -257,6 +259,16 @@ class NamedSessionRegistry:
             provider,
         )
         return session
+
+    def set_context_window(self, chat_id: int, name: str, window: int | None) -> bool:
+        """Split a named Codex session when a new context choice takes effect."""
+        session = self._sessions[(chat_id, name)]
+        if session.context_window == window:
+            return False
+        session.context_window = window
+        session.session_id = ""
+        self._persist()
+        return True
 
     def get(self, chat_id: int, name: str) -> NamedSession | None:
         """Look up a named session (any status)."""

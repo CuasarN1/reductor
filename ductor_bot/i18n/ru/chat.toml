@@ -458,3 +458,16 @@ changelog_header = "**Changelog v{version}**"
 
 [multiagent]
 async_task_received = "📥 **Async-задача получена** от `{sender}`\nСессия: `{session}` · Task ID: `{task_id}`\n\n_{preview}_"
+
+[context]
+invalid_reason = "Используйте auto, max или число токенов, поддерживаемое этой моделью."
+label_default = "По умолчанию"
+label_maximum = "Максимум"
+label_effective = "эффективно"
+button_auto = "Авто / по умолчанию"
+button_max = "Максимальный"
+unsupported = "Настройка контекста доступна только для Codex."
+unavailable = "Метаданные контекста для этой модели недоступны."
+status = "Модель: {model}\nВыбор: {choice}\n{details}\nИспользуйте /context auto, /context max или /context <токены>."
+invalid = "Некорректный выбор контекста: {reason}"
+updated = "Выбор контекста {choice} сохранён для {model}; он применится к следующему запросу."
