@@ -2,7 +2,7 @@
     "_comment": "Full example config showing all features. Copy to ~/.ductor/config/config.json and adjust.",
     "log_level": "INFO",
     "provider": "claude",
-    "model": "sonnet",
+    "model": "auto",
     "language": "en",
     "ductor_home": "~/.ductor",
     "user_timezone": "Europe/Berlin",
@@ -32,7 +32,8 @@
         "router": {
             "enabled": false,
             "provider": "codex",
-            "model": "gpt-6-luna",
+            "model": "auto",
+            "candidates": [],
             "reasoning_effort": "low",
             "timeout_seconds": 30.0,
             "max_prompt_chars": 12000

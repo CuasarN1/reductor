@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.20.0 - release candidate
+
+### Added
+
+- Router infrastructure model resolution from the current authenticated model registry. Ordered `router.candidates` and legacy `router.model` pins are preferred when available.
+- `/context auto|max|<tokens>` stores a context choice per Telegram topic and user for Codex. Changing the context starts a fresh Codex provider session on the next turn.
+- Codex discovery and cache now carry nominal, maximum, and effective context metadata where available.
+
+### Migration
+
+- Set `model_policy.router.model` to `auto` to follow the provider default. An existing explicit model remains a preferred candidate and falls back when removed.
+- Existing execution sessions with available models remain pinned. New sessions use the discovered default when `model` is `auto`; unavailable pinned models move to a new provider session.
+- Old cache and session JSON remains readable. Context preferences default to `auto`.
+
+
 ## v0.19.3 - 2026-12-18
 
 ### Fixed

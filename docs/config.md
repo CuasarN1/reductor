@@ -590,7 +590,8 @@ Example:
     "router": {
       "enabled": true,
       "provider": "codex",
-      "model": "gpt-6-luna",
+      "model": "auto",
+      "candidates": [],
       "reasoning_effort": "low",
       "timeout_seconds": 30.0,
       "max_prompt_chars": 12000
@@ -622,7 +623,8 @@ Rules:
 - `router.enabled=true` enables two-stage routing for ordinary messages, new
   unqualified `/session <prompt>` requests, unpinned `task_tools` work, and
   unpinned cron/webhook task executions. A separate stateless call to
-  `router.provider` / `router.model` classifies the request, then the chosen execution
+  a currently available router model for `router.provider` classifies the request,
+  then the chosen execution
   model handles it in the normal user session. Once an execution session has history,
   follow-up candidates are pinned to its provider/model (the router may still tune
   Codex reasoning effort), so context is not fragmented and persistent `/model`
@@ -824,3 +826,36 @@ Notes:
 - other field changes currently do not auto-restart running agents
 
 For non-token field updates on a running agent, use `/agent_restart <name>` (or restart the bot) to apply them immediately.
+
+### v0.20.0 model and context migration
+
+`model: "auto"` selects the authenticated provider's discovered default for each
+new execution session. A configured explicit model remains a preferred pin while
+it is available. Existing execution sessions with history retain their model; if
+it disappears from the current inventory, the next turn starts a new provider
+session with a policy-approved available model. When the inventory cannot be
+read, the prior session is retained and a safe error is returned by the CLI.
+Selection logs record the chosen provider/model and router fallback.
+
+The stateless router resolves its model independently for each classification:
+`router.candidates` in order, then an explicit legacy `router.model` pin, then
+the provider's discovered default, then a deterministic available model. Set
+`router.model` to `"auto"` to remove the legacy pin. If no router inventory is
+available, deterministic policy-checked execution selection continues without a
+classifier call. Router reasoning effort is checked against the selected router
+model and falls back to its first supported effort.
+
+Telegram `/context` shows the current topic/user choice and the selected Codex
+model's nominal and effective context sizes. `/context auto` uses the model's
+normal window; `/context max` uses its discovered maximum; `/context <tokens>`
+sets a validated size from 8,192 up to that maximum. Choices persist in
+`sessions.json` under the transport/chat/topic session and user ID. They are
+snapshotted at request preparation, so a change during a turn applies from the
+next turn. Codex receives typed `model_context_window` and
+`model_auto_compact_token_limit` overrides; the compaction limit is 90% of the
+selected window. When a choice changes on an existing Codex session, the next
+turn starts a fresh Codex provider session because the CLI cannot guarantee a
+safe context resize on resume. Other provider sessions and topic choices remain.
+Named sessions and user-originated task submissions inherit the topic choice;
+resumes use the current topic choice and start a fresh provider session when it
+changes. Cron and webhook work does not inherit these choices.
