@@ -38,6 +38,8 @@ def test_docker_wrap_with_container() -> None:
         "DUCTOR_SHARED_MEMORY_PATH=/ductor/SHAREDMEMORY.md",
         "-e",
         "DUCTOR_INTERAGENT_HOST=host.docker.internal",
+        "-e",
+        "DUCTOR_CONTEXT_ORIGIN=topic",
         "my-sandbox",
         "claude",
         "-p",
@@ -70,6 +72,8 @@ def test_docker_wrap_interactive() -> None:
         "DUCTOR_SHARED_MEMORY_PATH=/ductor/SHAREDMEMORY.md",
         "-e",
         "DUCTOR_INTERAGENT_HOST=host.docker.internal",
+        "-e",
+        "DUCTOR_CONTEXT_ORIGIN=topic",
         "my-sandbox",
         "gemini",
         "--output-format",
@@ -159,3 +163,11 @@ def test_docker_wrap_sub_agent_windows_paths_are_posix() -> None:
     w_idx = result_cmd.index("-w")
     assert result_cmd[w_idx + 1] == "/ductor/agents/seismic-bot/workspace"
     assert "DUCTOR_HOME=/ductor/agents/seismic-bot" in result_cmd
+
+
+def test_docker_cron_does_not_inherit_topic_context() -> None:
+    cfg = CLIConfig(
+        docker_container="box", chat_id=42, working_dir="/w", process_label="cron:job", user_id=42
+    )
+    command, _cwd = docker_wrap(["codex", "exec"], cfg)
+    assert "DUCTOR_CONTEXT_ORIGIN=topic" not in command

@@ -79,6 +79,25 @@ def test_subprocess_env_sets_originating_user_id(tmp_path: Path) -> None:
     assert env["DUCTOR_USER_ID"] == "42"
 
 
+def test_subprocess_env_marks_only_interactive_telegram_topic_origin(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+
+    for label in ("main", "ns:build", "task:abc123"):
+        env = build_subprocess_env(
+            CLIConfig(working_dir=str(workspace), process_label=label, transport="tg")
+        )
+        assert env is not None
+        assert env["DUCTOR_CONTEXT_ORIGIN"] == "topic"
+
+    for label, transport in (("cron:daily", "tg"), ("webhook:push", "tg"), ("main", "matrix")):
+        env = build_subprocess_env(
+            CLIConfig(working_dir=str(workspace), process_label=label, transport=transport)
+        )
+        assert env is not None
+        assert "DUCTOR_CONTEXT_ORIGIN" not in env
+
+
 def test_subprocess_env_omits_task_id_for_other_labels(tmp_path: Path) -> None:
     """Non-task labels (main, ns:*, interagent:*) must not leak DUCTOR_TASK_ID."""
     workspace = tmp_path / "workspace"
