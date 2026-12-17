@@ -7,7 +7,7 @@ import binascii
 import json
 import logging
 import time
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Sequence
 from pathlib import Path
 from shutil import copy2, which
 from typing import TYPE_CHECKING
@@ -413,7 +413,7 @@ def _codex_final_result(
     )
 
 
-def _append_file_tags(text: str, file_paths: list[str]) -> str:
+def _append_file_tags(text: str, file_paths: Sequence[str | Path]) -> str:
     """Append file tags to the final text so messenger transports send them."""
     unique_paths = list(dict.fromkeys(path for path in file_paths if path))
     if not unique_paths:

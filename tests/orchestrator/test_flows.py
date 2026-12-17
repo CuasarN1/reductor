@@ -243,9 +243,7 @@ async def test_normal_recovery_clears_topic_abort_marker(orch: Orchestrator) -> 
 
     object.__setattr__(orch._cli_service, "execute", mock_execute)
     object.__setattr__(orch._process_registry, "kill_by_chat_topic", mock_kill)
-    object.__setattr__(
-        orch._process_registry, "clear_topic_abort", mock_clear_topic_abort
-    )
+    object.__setattr__(orch._process_registry, "clear_topic_abort", mock_clear_topic_abort)
     object.__setattr__(orch._sessions, "reset_provider_session", mock_reset_provider)
 
     result = await normal(orch, key, "Hello")

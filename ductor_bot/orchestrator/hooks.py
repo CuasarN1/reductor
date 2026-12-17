@@ -100,15 +100,14 @@ def _is_delegation_reminder_due(ctx: HookContext) -> bool:
 # Built-in hooks
 # ---------------------------------------------------------------------------
 
+
 def _mainmemory_reminder_suffix(ctx: HookContext) -> str:
     if ctx.global_memory_allowed:
         review_target = f"{ctx.memory_path}, user_tools/, cron_tasks/"
         extra = ""
     else:
         review_target = ctx.memory_path
-        extra = (
-            f"\nDo not read or write `{GLOBAL_MEMORY_RELATIVE_PATH}` for this session."
-        )
+        extra = f"\nDo not read or write `{GLOBAL_MEMORY_RELATIVE_PATH}` for this session."
 
     return (
         "## MEMORY CHECK\n"
