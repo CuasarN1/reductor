@@ -11,7 +11,7 @@ if TYPE_CHECKING:
     from ductor_bot.cli.codex_cache import CodexModelCache
     from ductor_bot.config import AgentConfig
 
-from ductor_bot.config import _GEMINI_ALIASES, CLAUDE_MODELS, get_gemini_models
+from ductor_bot.config import _GEMINI_ALIASES, AUTO_MODEL_SELECTOR, CLAUDE_MODELS, get_gemini_models
 
 _TASK_PROVIDERS: frozenset[str] = frozenset({"claude", "codex", "gemini"})
 
@@ -50,12 +50,16 @@ def _resolve_auto_model(provider: str, codex_cache: CodexModelCache | None) -> s
         return "sonnet"
     if provider == "gemini":
         return "auto"
-    if provider == "codex" and codex_cache is not None:
+    if provider == "codex":
+        if codex_cache is None or codex_cache.is_hardcoded_fallback:
+            raise DuctorError("No verified Codex model inventory for automatic selection")
         preferred = next((m.id for m in codex_cache.models if m.is_default), None)
         recommended = next((m.id for m in codex_cache.models if m.is_recommended), None)
         available = sorted(m.id for m in codex_cache.models)
-        return preferred or recommended or (available[0] if available else "auto")
-    return "auto"
+        if not available:
+            raise DuctorError("No verified Codex model inventory for automatic selection")
+        return preferred or recommended or available[0]
+    return AUTO_MODEL_SELECTOR
 
 
 @dataclass(frozen=True)
@@ -116,7 +120,7 @@ def resolve_cli_config(  # noqa: C901
 
     # 2. Resolve model
     model = overrides.model or base_config.model
-    if model == "auto":
+    if model == AUTO_MODEL_SELECTOR:
         model = _resolve_auto_model(provider, codex_cache)
 
     # 3. Validate model

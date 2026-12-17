@@ -393,6 +393,7 @@ class TaskHub:
                 user_id=entry.user_id,
                 transport=entry.transport,
                 model_selection_origin="infrastructure",
+                inherit_context=entry.inherit_context,
             )
             selected = await handler(
                 submit,

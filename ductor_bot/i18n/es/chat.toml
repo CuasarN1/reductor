@@ -460,6 +460,7 @@ changelog_header = "**Changelog v{version}**"
 async_task_received = "📥 **Tarea asíncrona recibida** de `{sender}`\nSesión: `{session}` · ID de tarea: `{task_id}`\n\n_{preview}_"
 
 [context]
+continuity_warning = "Cambiar el contexto iniciará una nueva conversación de Codex con el próximo mensaje. El contexto anterior no se conservará."
 invalid_reason = "Use auto, max, or a token count supported by this model."
 label_default = "Default"
 label_maximum = "Maximum"

@@ -34,7 +34,9 @@ def model(
 
 
 def provider(cache: CodexModelCache) -> ProviderManager:
-    mgr = ProviderManager(AgentConfig(provider="codex", model="auto"), codex_cache_fn=lambda: cache)
+    mgr = ProviderManager(
+        AgentConfig(provider="codex", model="provider-default"), codex_cache_fn=lambda: cache
+    )
     mgr._available_providers = frozenset({"codex"})
     return mgr
 
@@ -49,11 +51,11 @@ def test_router_disappearing_pin_and_default_change() -> None:
 
 def test_router_invalid_effort_and_one_candidate() -> None:
     mgr = provider(CodexModelCache("now", [model("gpt-one", efforts=("medium",))]))
-    target = mgr.resolve_router_target("codex", [], "auto", "xhigh")
+    target = mgr.resolve_router_target("codex", [], "provider-default", "xhigh")
     assert target is not None
     assert (target.model, target.reasoning_effort) == ("gpt-one", "medium")
     mgr._codex_cache_fn = lambda: None
-    assert mgr.resolve_router_target("codex", [], "auto", "low") is None
+    assert mgr.resolve_router_target("codex", [], "provider-default", "low") is None
 
 
 def test_discovery_context_metadata_and_old_cache() -> None:
@@ -172,7 +174,7 @@ def test_recommended_model_used_when_default_missing() -> None:
     )
     mgr = provider(CodexModelCache("now", [model("gpt-other"), recommended]))
     assert mgr.default_model_for_provider("codex") == "gpt-recommended"
-    target = mgr.resolve_router_target("codex", [], "auto", "low")
+    target = mgr.resolve_router_target("codex", [], "provider-default", "low")
     assert target is not None
     assert target.model == "gpt-recommended"
 
@@ -180,13 +182,14 @@ def test_recommended_model_used_when_default_missing() -> None:
 def test_automatic_execution_default_tracks_discovery() -> None:
     from ductor_bot.cli.param_resolver import resolve_cli_config
 
-    config = AgentConfig(provider="codex", model="auto")
+    config = AgentConfig(provider="codex", model="provider-default")
     first = CodexModelCache("now", [model("gpt-first", default=True), model("gpt-second")])
     second = CodexModelCache("later", [model("gpt-second", default=True)])
     assert resolve_cli_config(config, first).model == "gpt-first"
     assert resolve_cli_config(config, second).model == "gpt-second"
     mgr = provider(second)
-    assert mgr.resolve_runtime_target("auto") == ("gpt-second", "codex")
+    assert mgr.resolve_runtime_target("provider-default") == ("gpt-second", "codex")
+    assert mgr.resolve_runtime_target("auto") == ("auto", "gemini")
 
 
 def test_router_does_not_call_hardcoded_fallback_inventory() -> None:
@@ -194,7 +197,7 @@ def test_router_does_not_call_hardcoded_fallback_inventory() -> None:
 
     cache = CodexModelCache("now", list(_FALLBACK_CODEX_MODELS))
     assert cache.is_hardcoded_fallback
-    assert provider(cache).resolve_router_target("codex", [], "auto", "low") is None
+    assert provider(cache).resolve_router_target("codex", [], "provider-default", "low") is None
 
 
 async def test_missing_pinned_resume_is_rejected(orch: object) -> None:
@@ -210,3 +213,363 @@ async def test_missing_pinned_resume_is_rejected(orch: object) -> None:
             "continue",
             session_target=SelectedModelTarget("gpt-gone", "codex"),
         )
+
+
+def test_unverified_fallback_excluded_from_all_automatic_inventory() -> None:
+    from ductor_bot.cli.codex_cache import _FALLBACK_CODEX_MODELS
+
+    mgr = provider(CodexModelCache("now", list(_FALLBACK_CODEX_MODELS)))
+    assert mgr.available_models() == ()
+    assert mgr.default_model_for_provider("codex") == ""
+    assert not mgr.has_verified_inventory("codex")
+    assert mgr.resolve_router_target("codex", [], "provider-default", "low") is None
+
+
+def test_automatic_execution_never_uses_hardcoded_fallback(orch: object) -> None:
+    from ductor_bot.cli.codex_cache import _FALLBACK_CODEX_MODELS
+    from ductor_bot.orchestrator.core import Orchestrator
+
+    assert isinstance(orch, Orchestrator)
+    orch._config.provider = "codex"
+    orch._config.model = "provider-default"
+    orch._providers._available_providers = frozenset({"codex"})
+    orch._providers._codex_cache_fn = lambda: CodexModelCache("now", list(_FALLBACK_CODEX_MODELS))
+    assert orch.automatic_default_target(SessionKey.telegram(111, 1, 111)) is None
+
+
+async def test_context_menu_warns_and_auto_works_without_metadata(orch: object) -> None:
+    from unittest.mock import MagicMock
+
+    from ductor_bot.orchestrator.commands import cmd_context
+    from ductor_bot.orchestrator.core import Orchestrator
+
+    assert isinstance(orch, Orchestrator)
+    key = SessionKey.telegram(111, 7, 111)
+    await orch._sessions.resolve_session(key, provider="codex", model="gpt-test")
+    observer = MagicMock()
+    observer.get_cache.return_value = CodexModelCache("now", [model("gpt-test")])
+    orch._observers.codex_cache_obs = observer
+    status = await cmd_context(orch, key, "/context")
+    assert "new Codex conversation" in status.text
+    assert status.buttons is not None
+    assert [button.callback_data for button in status.buttons.rows[0]] == ["cx:auto", "cx:max"]
+    updated = await cmd_context(orch, key, "/context max")
+    assert "new Codex conversation" in updated.text
+    observer.get_cache.return_value = None
+    reset = await cmd_context(orch, key, "/context auto")
+    assert "new Codex conversation" in reset.text
+    assert (await orch._sessions.get_active(key)).context_choices["111"] == "auto"
+
+
+async def test_stale_context_reconciles_for_task_routing(orch: object) -> None:
+    from unittest.mock import MagicMock
+
+    from ductor_bot.orchestrator.core import Orchestrator
+    from ductor_bot.tasks.models import TaskSubmit
+
+    assert isinstance(orch, Orchestrator)
+    key = SessionKey.telegram(111, 7, 111)
+    await orch._sessions.resolve_session(key, provider="codex", model="gpt-test")
+    await orch._sessions.set_context_choice(key, "800000")
+    observer = MagicMock()
+    observer.get_cache.return_value = CodexModelCache(
+        "new",
+        [
+            CodexModelInfo(
+                "gpt-test",
+                "test",
+                "",
+                ("low",),
+                "low",
+                True,
+                context_window=100_000,
+                max_context_window=200_000,
+            )
+        ],
+    )
+    orch._observers.codex_cache_obs = observer
+    orch._providers._available_providers = frozenset({"codex"})
+    orch._providers._codex_cache_fn = observer.get_cache
+    submit = TaskSubmit(
+        111, "prompt", 0, 7, "main", user_id=111, model_override="gpt-test", inherit_context=True
+    )
+    await orch.route_task_submit(submit, None)
+    assert submit.context_window is None
+    assert (await orch._sessions.get_active(key)).context_choices["111"] == "auto"
+
+
+async def test_stale_context_reconciles_on_named_followup(orch: object) -> None:
+    from unittest.mock import MagicMock
+
+    from ductor_bot.cli.types import AgentResponse
+    from ductor_bot.orchestrator.core import Orchestrator
+    from ductor_bot.orchestrator.flows import named_session_flow
+
+    assert isinstance(orch, Orchestrator)
+    key = SessionKey.telegram(111, 7, 111)
+    await orch._sessions.resolve_session(key, provider="codex", model="gpt-test")
+    await orch._sessions.set_context_choice(key, "800000")
+    observer = MagicMock()
+    observer.get_cache.return_value = CodexModelCache(
+        "new",
+        [
+            CodexModelInfo(
+                "gpt-test",
+                "test",
+                "",
+                ("low",),
+                "low",
+                True,
+                context_window=100_000,
+                max_context_window=200_000,
+            )
+        ],
+    )
+    orch._observers.codex_cache_obs = observer
+    orch._providers._available_providers = frozenset({"codex"})
+    orch._providers._codex_cache_fn = observer.get_cache
+    named = orch._named_sessions.create(111, "codex", "gpt-test", "first", user_id=111)
+    named.status = "idle"
+    named.session_id = "old-session"
+    named.context_window = 800_000
+    orch._cli_service.execute.return_value = AgentResponse(result="ok", session_id="new-session")
+    result = await named_session_flow(orch, key, named.name, "follow up")
+    assert "ok" in result.text
+    request = orch._cli_service.execute.call_args.args[0]
+    assert request.context_window_override is None
+    assert request.resume_session is None
+    assert (await orch._sessions.get_active(key)).context_choices["111"] == "auto"
+
+
+def test_oneshot_automatic_rejects_hardcoded_fallback() -> None:
+    from ductor_bot.cli.codex_cache import _FALLBACK_CODEX_MODELS
+    from ductor_bot.cli.param_resolver import resolve_cli_config
+    from ductor_bot.errors import DuctorError
+
+    config = AgentConfig(provider="codex", model="provider-default")
+    with pytest.raises(DuctorError, match="verified Codex"):
+        resolve_cli_config(config, CodexModelCache("now", list(_FALLBACK_CODEX_MODELS)))
+    explicit = AgentConfig(provider="codex", model="gpt-5.5")
+    assert (
+        resolve_cli_config(explicit, CodexModelCache("now", list(_FALLBACK_CODEX_MODELS))).model
+        == "gpt-5.5"
+    )
+
+
+async def test_explicit_gemini_auto_survives_ordinary_flow_and_reload(orch: object) -> None:
+    from ductor_bot.orchestrator.core import Orchestrator
+    from ductor_bot.orchestrator.flows import _prepare_normal
+
+    assert isinstance(orch, Orchestrator)
+    orch._config.provider = "gemini"
+    orch._config.model = "auto"
+    orch._providers._available_providers = frozenset({"gemini"})
+    orch._on_config_hot_reload(orch._config, {"provider": "gemini", "model": "auto"})
+    assert orch.resolve_runtime_target("auto") == ("auto", "gemini")
+    request, _session = await _prepare_normal(orch, SessionKey.telegram(111, 1, 111), "hello")
+    assert (request.provider_override, request.model_override) == ("gemini", "auto")
+
+
+async def test_model_command_explicit_gemini_auto_from_semantic_default(orch: object) -> None:
+    from unittest.mock import AsyncMock
+
+    from ductor_bot.orchestrator.core import Orchestrator
+    from ductor_bot.orchestrator.selectors.model_selector import switch_model
+
+    assert isinstance(orch, Orchestrator)
+    orch._config.model = "provider-default"
+    orch._process_registry.kill_by_chat_topic = AsyncMock(return_value=0)
+    result = await switch_model(orch, SessionKey.telegram(111), "auto")
+    assert "gemini" in result.lower()
+    assert orch._config.model == "auto"
+    assert orch._config.provider == "gemini"
+
+
+async def test_stale_numeric_reconciles_on_ordinary_turn(orch: object) -> None:
+    from unittest.mock import MagicMock
+
+    from ductor_bot.orchestrator.core import Orchestrator
+    from ductor_bot.orchestrator.flows import _prepare_normal
+
+    assert isinstance(orch, Orchestrator)
+    key = SessionKey.telegram(111, 1, 111)
+    orch._config.provider = "codex"
+    orch._config.model = "provider-default"
+    session, _ = await orch._sessions.resolve_session(key, provider="codex", model="gpt-test")
+    session.session_id = "old-session"
+    await orch._sessions.update_session(session)
+    await orch._sessions.set_context_choice(key, "800000")
+    session = await orch._sessions.get_active(key)
+    assert session is not None
+    session.applied_context["codex"] = "800000"
+    await orch._sessions._save({key.storage_key: session})
+    observer = MagicMock()
+    observer.get_cache.return_value = CodexModelCache(
+        "new",
+        [
+            CodexModelInfo(
+                "gpt-test",
+                "test",
+                "",
+                ("medium",),
+                "medium",
+                True,
+                context_window=100_000,
+                max_context_window=200_000,
+            )
+        ],
+    )
+    orch._observers.codex_cache_obs = observer
+    orch._providers._available_providers = frozenset({"codex"})
+    orch._providers._codex_cache_fn = observer.get_cache
+    request, _session = await _prepare_normal(orch, key, "continue")
+    assert request.context_window_override is None
+    assert request.resume_session is None
+    assert (await orch._sessions.get_active(key)).context_choices["111"] == "auto"
+
+
+async def test_max_choice_tracks_shrinking_maximum(orch: object) -> None:
+    from unittest.mock import MagicMock
+
+    from ductor_bot.orchestrator.core import Orchestrator
+
+    assert isinstance(orch, Orchestrator)
+    key = SessionKey.telegram(111, 1, 111)
+    await orch._sessions.set_context_choice(key, "max")
+    observer = MagicMock()
+    observer.get_cache.return_value = CodexModelCache(
+        "new",
+        [
+            CodexModelInfo(
+                "gpt-test",
+                "test",
+                "",
+                ("low",),
+                "low",
+                True,
+                context_window=100_000,
+                max_context_window=200_000,
+            )
+        ],
+    )
+    orch._observers.codex_cache_obs = observer
+    assert await orch.topic_context_window(key, "codex", "gpt-test") == 200_000
+
+
+async def test_pinned_codex_history_survives_unverified_refresh(orch: object) -> None:
+    from ductor_bot.cli.codex_cache import _FALLBACK_CODEX_MODELS
+    from ductor_bot.orchestrator.core import Orchestrator
+    from ductor_bot.orchestrator.flows import _prepare_normal
+
+    assert isinstance(orch, Orchestrator)
+    key = SessionKey.telegram(111, 1, 111)
+    orch._config.provider = "codex"
+    orch._config.model = "provider-default"
+    session, _ = await orch._sessions.resolve_session(key, provider="codex", model="gpt-previous")
+    session.session_id = "resume-me"
+    await orch._sessions.update_session(session)
+    orch._providers._available_providers = frozenset({"codex", "claude"})
+    orch._providers._codex_cache_fn = lambda: CodexModelCache("now", list(_FALLBACK_CODEX_MODELS))
+    request, _session = await _prepare_normal(orch, key, "continue")
+    assert (request.provider_override, request.model_override) == ("codex", "gpt-previous")
+    assert request.resume_session == "resume-me"
+
+
+async def test_context_warning_localized_in_every_locale(orch: object) -> None:
+    from unittest.mock import MagicMock
+
+    from ductor_bot.i18n import LANGUAGES, init, t
+    from ductor_bot.orchestrator.commands import cmd_context
+    from ductor_bot.orchestrator.core import Orchestrator
+
+    assert isinstance(orch, Orchestrator)
+    key = SessionKey.telegram(111, 1, 111)
+    await orch._sessions.resolve_session(key, provider="codex", model="gpt-test")
+    observer = MagicMock()
+    observer.get_cache.return_value = CodexModelCache("now", [model("gpt-test")])
+    orch._observers.codex_cache_obs = observer
+    try:
+        for lang in LANGUAGES:
+            init(lang)
+            warning = t("context.continuity_warning")
+            assert warning
+            assert warning in (await cmd_context(orch, key, "/context")).text
+            assert warning in (await cmd_context(orch, key, "/context max")).text
+    finally:
+        init("en")
+
+
+async def test_stale_context_reconciles_on_task_resume_route(orch: object) -> None:
+    from unittest.mock import MagicMock
+
+    from ductor_bot.model_policy import SelectedModelTarget
+    from ductor_bot.orchestrator.core import Orchestrator
+    from ductor_bot.tasks.models import TaskSubmit
+
+    assert isinstance(orch, Orchestrator)
+    key = SessionKey.telegram(111, 7, 111)
+    await orch._sessions.set_context_choice(key, "800000")
+    observer = MagicMock()
+    observer.get_cache.return_value = CodexModelCache(
+        "new",
+        [
+            CodexModelInfo(
+                "gpt-test",
+                "test",
+                "",
+                ("medium",),
+                "medium",
+                True,
+                context_window=100_000,
+                max_context_window=200_000,
+            )
+        ],
+    )
+    orch._observers.codex_cache_obs = observer
+    orch._providers._available_providers = frozenset({"codex"})
+    orch._providers._codex_cache_fn = observer.get_cache
+    submit = TaskSubmit(111, "continue", 0, 7, "main", user_id=111, inherit_context=True)
+    target = await orch.route_task_submit(submit, SelectedModelTarget("gpt-test", "codex"))
+    assert target.model == "gpt-test"
+    assert submit.context_window is None
+    assert (await orch._sessions.get_active(key)).context_choices["111"] == "auto"
+
+
+def test_explicit_config_pin_is_not_replaced_when_unavailable(orch: object) -> None:
+    from ductor_bot.orchestrator.core import Orchestrator
+
+    assert isinstance(orch, Orchestrator)
+    orch._config.provider = "codex"
+    orch._config.model = "gpt-pinned"
+    orch._providers._available_providers = frozenset({"codex", "claude"})
+    orch._providers._codex_cache_fn = lambda: CodexModelCache("now", [model("gpt-new")])
+    assert orch.automatic_default_target(SessionKey.telegram(111, 1, 111)) is None
+
+
+async def test_infrastructure_task_does_not_inherit_topic_context(orch: object) -> None:
+    from unittest.mock import MagicMock
+
+    from ductor_bot.orchestrator.core import Orchestrator
+    from ductor_bot.tasks.models import TaskSubmit
+
+    assert isinstance(orch, Orchestrator)
+    key = SessionKey.telegram(111, 7, 111)
+    await orch._sessions.set_context_choice(key, "max")
+    observer = MagicMock()
+    observer.get_cache.return_value = CodexModelCache("now", [model("gpt-test")])
+    orch._observers.codex_cache_obs = observer
+    orch._providers._available_providers = frozenset({"codex"})
+    orch._providers._codex_cache_fn = observer.get_cache
+    submit = TaskSubmit(
+        111,
+        "cron prompt",
+        0,
+        7,
+        "main",
+        user_id=111,
+        model_override="gpt-test",
+        inherit_context=False,
+    )
+    await orch.route_task_submit(submit, None)
+    assert submit.context_window is None
+    assert (await orch._sessions.get_active(key)).context_choices["111"] == "max"

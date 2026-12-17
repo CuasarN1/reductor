@@ -461,6 +461,7 @@ changelog_header = "**Changelog v{version}**"
 async_task_received = "📥 **Async task received** from `{sender}`\nSession: `{session}` · Task ID: `{task_id}`\n\n_{preview}_"
 
 [context]
+continuity_warning = "Changing the context starts a new Codex conversation on your next message. Previous conversation context will not carry over."
 invalid_reason = "Use auto, max, or a token count supported by this model."
 label_default = "Default"
 label_maximum = "Maximum"

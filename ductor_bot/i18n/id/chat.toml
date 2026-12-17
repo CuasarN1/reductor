@@ -459,6 +459,7 @@ changelog_header = "**Catatan Rilis v{version}**"
 async_task_received = "📥 **Tugas async diterima** dari `{sender}`\nSesi: `{session}` · ID Tugas: `{task_id}`\n\n_{preview}_"
 
 [context]
+continuity_warning = "Mengubah konteks akan memulai percakapan Codex baru pada pesan berikutnya. Konteks percakapan sebelumnya tidak akan terbawa."
 invalid_reason = "Use auto, max, or a token count supported by this model."
 label_default = "Default"
 label_maximum = "Maximum"

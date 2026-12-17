@@ -141,6 +141,10 @@ def _docker_env_flags(
         "-e",
         "DUCTOR_INTERAGENT_HOST=host.docker.internal",
     ]
+    if config.transport == "tg" and (
+        config.process_label == "main" or config.process_label.startswith(("ns:", "task:"))
+    ):
+        env_flags += ["-e", "DUCTOR_CONTEXT_ORIGIN=topic"]
     if config.topic_id:
         env_flags += ["-e", f"DUCTOR_TOPIC_ID={config.topic_id}"]
     if config.user_id is not None:

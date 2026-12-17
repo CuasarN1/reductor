@@ -112,6 +112,8 @@ def main() -> None:
     if user_id:
         body["user_id"] = int(user_id)
     body["transport"] = transport
+    if os.environ.get("DUCTOR_CONTEXT_ORIGIN") == "topic":
+        body["context_origin"] = "topic"
 
     result = post_json(url, body, timeout=10)
 

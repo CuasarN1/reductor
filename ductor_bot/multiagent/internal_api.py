@@ -297,6 +297,9 @@ class InternalAgentAPI:
             user_id=_optional_int(data.get("user_id")),
             transport=_normalise_transport(str(data.get("transport") or "tg")),
             model_selection_origin="infrastructure",
+            inherit_context=(
+                data.get("context_origin") == "topic" and data.get("transport", "tg") == "tg"
+            ),
         )
 
         try:

@@ -1002,6 +1002,12 @@ class TelegramBot:
             await handle_command(self._orchestrator, self._bot, message)
             return True
 
+        if text_lower.startswith("/context"):
+            key = get_session_key(message)
+            async with self._sequential.get_lock(key.lock_key):
+                await handle_command(self._orchestrator, self._bot, message)
+            return True
+
         if text_lower.startswith("/model"):
             await handle_command(self._orchestrator, self._bot, message)
             return True
@@ -1318,13 +1324,14 @@ class TelegramBot:
             from ductor_bot.orchestrator.commands import cmd_context
             from ductor_bot.orchestrator.selectors.models import SelectorResponse
 
-            result = await cmd_context(self._orch, key, f"/context {data[3:]}")
-            await edit_selector_response(
-                self._bot,
-                key.chat_id,
-                message_id,
-                SelectorResponse(text=result.text, buttons=result.buttons),
-            )
+            async with self._sequential.get_lock(key.lock_key):
+                result = await cmd_context(self._orch, key, f"/context {data[3:]}")
+                await edit_selector_response(
+                    self._bot,
+                    key.chat_id,
+                    message_id,
+                    SelectorResponse(text=result.text, buttons=result.buttons),
+                )
             return True
 
         from ductor_bot.orchestrator.selectors.model_selector import is_model_selector_callback

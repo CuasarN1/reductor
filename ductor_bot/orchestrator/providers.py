@@ -11,6 +11,7 @@ from ductor_bot.config import (
     _GEMINI_ALIASES,
     ANTIGRAVITY_MODELS,
     ANTIGRAVITY_MODELS_ORDERED,
+    AUTO_MODEL_SELECTOR,
     CLAUDE_MODELS,
     CLAUDE_MODELS_ORDERED,
     ModelRegistry,
@@ -178,14 +179,14 @@ class ProviderManager:
     def resolve_runtime_target(self, requested_model: str | None = None) -> tuple[str, str]:
         """Resolve requested model to the effective ``(model, provider)`` pair."""
         model_name = requested_model or self._config.model
-        if model_name == "auto" and self._config.model == "auto":
+        if model_name == AUTO_MODEL_SELECTOR:
             provider = self._config.provider
             default = self.default_model_for_provider(provider)
             if not default:
                 choices = sorted(
                     item.model for item in self.available_models() if item.provider == provider
                 )
-                default = choices[0] if choices else "auto"
+                default = choices[0] if choices else AUTO_MODEL_SELECTOR
             return default, provider
         return model_name, self._models.provider_for(model_name)
 
@@ -195,6 +196,15 @@ class ProviderManager:
             return True
         codex = self._codex_cache_fn() if self._codex_cache_fn else None
         return bool(codex and codex.validate_model(candidate))
+
+    def has_verified_inventory(self, provider: str) -> bool:
+        """Whether model absence is meaningful for this provider right now."""
+        if provider == "codex":
+            cache = self._codex_cache_fn() if self._codex_cache_fn else None
+            return (
+                cache is not None and cache.is_hardcoded_fallback is not True and bool(cache.models)
+            )
+        return provider in self._available_providers
 
     def is_available_model(self, provider: str, model: str) -> bool:
         """Return whether an authenticated provider exposes *model* locally."""
@@ -221,7 +231,7 @@ class ProviderManager:
                 continue
             if provider == "codex":
                 codex = self._codex_cache_fn() if self._codex_cache_fn else None
-                if codex is not None:
+                if codex is not None and codex.is_hardcoded_fallback is not True:
                     result.extend(
                         AvailableModel(
                             provider,
@@ -248,12 +258,12 @@ class ProviderManager:
         if provider == "claude":
             return (
                 self._config.model
-                if self._config.provider == "claude" and self._config.model != "auto"
+                if self._config.provider == "claude" and self._config.model != AUTO_MODEL_SELECTOR
                 else "sonnet"
             )
         if provider == "codex":
             codex = self._codex_cache_fn() if self._codex_cache_fn else None
-            if codex:
+            if codex and codex.is_hardcoded_fallback is not True:
                 for m in codex.models:
                     if m.is_default:
                         return m.id
@@ -275,14 +285,14 @@ class ProviderManager:
 
         if provider == "codex":
             cache = self._codex_cache_fn() if self._codex_cache_fn else None
-            if cache is None or cache.is_hardcoded_fallback:
+            if cache is None or cache.is_hardcoded_fallback is True:
                 return None
         available = [item for item in self.available_models() if item.provider == provider]
         if not available:
             return None
         by_id = {item.model: item for item in available}
         preferred = [*candidates]
-        if legacy_pin != "auto":
+        if legacy_pin != AUTO_MODEL_SELECTOR:
             preferred.append(legacy_pin)
         preferred.append(self.default_model_for_provider(provider))
         preferred.extend(sorted(by_id))

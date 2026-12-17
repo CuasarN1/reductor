@@ -460,6 +460,7 @@ changelog_header = "**Changelog v{version}**"
 async_task_received = "📥 **Async-задача получена** от `{sender}`\nСессия: `{session}` · Task ID: `{task_id}`\n\n_{preview}_"
 
 [context]
+continuity_warning = "Изменение контекста начнёт новый диалог Codex со следующего сообщения. Контекст предыдущего диалога не сохранится."
 invalid_reason = "Используйте auto, max или число токенов, поддерживаемое этой моделью."
 label_default = "По умолчанию"
 label_maximum = "Максимум"

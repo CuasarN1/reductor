@@ -10,6 +10,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 logger = logging.getLogger(__name__)
+AUTO_MODEL_SELECTOR = "provider-default"
+
 NULLISH_TEXT_VALUES: frozenset[str] = frozenset({"null", "none"})
 DEFAULT_EMPTY_GEMINI_API_KEY: str = "null"
 
@@ -262,7 +264,7 @@ class ModelRouterConfig(BaseModel):
 
     enabled: bool = False
     provider: str = "codex"
-    model: str = "auto"
+    model: str = AUTO_MODEL_SELECTOR
     candidates: list[str] = Field(default_factory=list)
     reasoning_effort: str = "low"
     timeout_seconds: float = Field(default=30.0, gt=0)
@@ -490,7 +492,7 @@ class AgentConfig(BaseModel):
 
     log_level: str = "INFO"
     provider: str = "claude"
-    model: str = "opus"
+    model: str = AUTO_MODEL_SELECTOR
     ductor_home: str = "~/.ductor"
     idle_timeout_minutes: int = 1440
     session_age_warning_hours: int = 12

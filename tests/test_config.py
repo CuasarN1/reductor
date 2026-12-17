@@ -34,7 +34,7 @@ def _reset_gemini_models() -> None:
 def test_agent_config_defaults() -> None:
     cfg = AgentConfig()
     assert cfg.provider == "claude"
-    assert cfg.model == "opus"
+    assert cfg.model == "provider-default"
     assert cfg.idle_timeout_minutes == 1440
     assert cfg.daily_reset_hour == 4
     assert cfg.cli_timeout == 1800.0
@@ -336,3 +336,21 @@ def test_memory_compaction_accepts_target_eq_trigger() -> None:
     cfg = MemoryCompactionConfig(trigger_lines=50, target_lines=50)
     assert cfg.target_lines == 50
     assert cfg.trigger_lines == 50
+
+
+def test_model_default_merge_preserves_explicit_legacy_pin() -> None:
+    defaults = {"provider": "claude", "model": AgentConfig().model}
+    merged, changed = deep_merge_config({"provider": "claude", "model": "opus"}, defaults)
+    assert not changed
+    assert merged["model"] == "opus"
+    assert AgentConfig(**merged).model == "opus"
+    missing, changed = deep_merge_config({"provider": "claude"}, defaults)
+    assert changed
+    assert missing["model"] == "provider-default"
+    assert AgentConfig(**missing).model == "provider-default"
+
+
+def test_gemini_auto_is_explicit_model_not_automatic_selector() -> None:
+    cfg = AgentConfig(provider="gemini", model="auto")
+    assert cfg.model == "auto"
+    assert AgentConfig(provider="gemini").model == "provider-default"

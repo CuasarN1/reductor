@@ -10,6 +10,7 @@ from shutil import which
 from typing import TYPE_CHECKING
 
 from ductor_bot.cli.auth import check_all_auth
+from ductor_bot.config import AUTO_MODEL_SELECTOR
 from ductor_bot.i18n import t
 from ductor_bot.infra.updater import make_update_checker
 from ductor_bot.infra.version import get_current_version
@@ -74,20 +75,32 @@ async def cmd_context(orch: Orchestrator, key: SessionKey, text: str) -> Orchest
     session = await orch._sessions.get_active(key)
     model_id = (
         session.model
-        if session and session.model != "auto"
+        if session and session.model != AUTO_MODEL_SELECTOR
         else (orch.default_model_for_provider(orch._config.provider))
     )
     provider = session.provider if session else orch._config.provider
     if provider != "codex":
         return OrchestratorResult(text=t("context.unsupported"))
-    cache = orch._observers.codex_cache_obs.get_cache() if orch._observers.codex_cache_obs else None
-    model = cache.get_model(model_id) if cache else None
-    if model is None or model.context_window is None:
-        return OrchestratorResult(text=t("context.unavailable"))
     parts = text.split(None, 1)
     current = (
         session.context_choices.get(str(key.user_id or key.chat_id), "auto") if session else "auto"
     )
+    choice = parts[1].strip().lower() if len(parts) > 1 else None
+    if choice == "auto":
+        await orch._sessions.set_context_choice(key, "auto")
+        return OrchestratorResult(
+            text=fmt(
+                t("context.updated", choice="auto", model=model_id or provider),
+                t("context.continuity_warning"),
+            )
+        )
+    cache = orch._observers.codex_cache_obs.get_cache() if orch._observers.codex_cache_obs else None
+    model = cache.get_model(model_id) if cache else None
+    if model is None or model.context_window is None:
+        return OrchestratorResult(
+            text=fmt(t("context.unavailable"), t("context.continuity_warning")),
+            buttons=ButtonGrid([[Button(t("context.button_auto"), "cx:auto")]]),
+        )
     if len(parts) == 1:
         buttons = [
             [
@@ -99,18 +112,29 @@ async def cmd_context(orch: Orchestrator, key: SessionKey, text: str) -> Orchest
         presets = [value for value in (128_000, 256_000, 512_000) if value <= maximum]
         buttons.append([Button(f"{value // 1000}k", f"cx:{value}") for value in presets])
         return OrchestratorResult(
-            text=t(
-                "context.status", model=model_id, choice=current, details=context_description(model)
+            text=fmt(
+                t(
+                    "context.status",
+                    model=model_id,
+                    choice=current,
+                    details=context_description(model),
+                ),
+                t("context.continuity_warning"),
             ),
             buttons=ButtonGrid(buttons),
         )
-    choice = parts[1].strip().lower()
+    assert choice is not None
     try:
         resolve_context_window(choice, model)
     except ValueError:
         return OrchestratorResult(text=t("context.invalid", reason=t("context.invalid_reason")))
     await orch._sessions.set_context_choice(key, choice)
-    return OrchestratorResult(text=t("context.updated", choice=choice, model=model_id))
+    return OrchestratorResult(
+        text=fmt(
+            t("context.updated", choice=choice, model=model_id),
+            t("context.continuity_warning"),
+        )
+    )
 
 
 async def cmd_memory(orch: Orchestrator, key: SessionKey, _text: str) -> OrchestratorResult:

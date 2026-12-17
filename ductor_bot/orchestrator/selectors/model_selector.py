@@ -396,7 +396,7 @@ async def switch_model(  # noqa: C901, PLR0911, PLR0912
     if same_model and reasoning_effort is None:
         return t("model.already_running", model=model_id)
 
-    old_provider = orch.models.provider_for(old)
+    old_provider = orch.resolve_runtime_target(old)[1]
     provider_changed = old_provider != new_provider
 
     validation_error = _validate_codex_reasoning_effort(orch, model_id, reasoning_effort)

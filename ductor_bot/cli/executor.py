@@ -77,6 +77,14 @@ def build_subprocess_env(config: CLIConfig) -> dict[str, str] | None:
     env["DUCTOR_TRANSPORT"] = config.transport
     _set_optional_env(
         env,
+        "DUCTOR_CONTEXT_ORIGIN",
+        "topic"
+        if config.transport == "tg"
+        and (config.process_label == "main" or config.process_label.startswith(("ns:", "task:")))
+        else None,
+    )
+    _set_optional_env(
+        env,
         "DUCTOR_TASK_ID",
         task_id_from_label(config.process_label) or None,
     )

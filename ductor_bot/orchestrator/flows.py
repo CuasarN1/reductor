@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 from ductor_bot.cli.timeout_controller import TimeoutConfig as TCConfig
 from ductor_bot.cli.timeout_controller import TimeoutController
 from ductor_bot.cli.types import AgentRequest, AgentResponse, ModelSelectionOrigin
-from ductor_bot.config import NULLISH_TEXT_VALUES, resolve_timeout
+from ductor_bot.config import AUTO_MODEL_SELECTOR, NULLISH_TEXT_VALUES, resolve_timeout
 from ductor_bot.i18n import t
 from ductor_bot.infra.inflight import InflightTurn
 from ductor_bot.log_context import set_log_context
@@ -101,18 +101,9 @@ async def _prepare_context_window(
     """Snapshot a Telegram topic choice and validate against current Codex metadata."""
     if provider != "codex" or key.transport != "tg":
         return None, False
-    from ductor_bot.orchestrator.context_window import resolve_context_window
-
-    choice, changed = await orch._sessions.prepare_context_choice(key, provider)
-    if choice == "auto":
-        return None, changed
-    cache = orch._observers.codex_cache_obs.get_cache() if orch._observers.codex_cache_obs else None
-    model_info = cache.get_model(model) if cache else None
-    try:
-        return resolve_context_window(choice, model_info), changed
-    except ValueError:
-        logger.warning("Stored context choice no longer valid for model=%s", model)
-        return None, changed
+    window = await orch.topic_context_window(key, provider, model)
+    _choice, changed = await orch._sessions.prepare_context_choice(key, provider)
+    return window, changed
 
 
 async def _prepare_normal(  # noqa: C901, PLR0912, PLR0915
@@ -147,9 +138,11 @@ async def _prepare_normal(  # noqa: C901, PLR0912, PLR0915
         session_target = None
         if has_execution_history:
             assert active is not None
-            if orch._providers.is_available_model(active.provider, active.model):
+            if orch._providers.is_available_model(
+                active.provider, active.model
+            ) or not orch._providers.has_verified_inventory(active.provider):
                 session_target = SelectedModelTarget(model=active.model, provider=active.provider)
-            elif orch._providers.available_models():
+            elif orch._providers.has_verified_inventory(active.provider):
                 logger.warning(
                     "Pinned session model unavailable provider=%s model=%s; selecting new target",
                     active.provider,
@@ -164,7 +157,7 @@ async def _prepare_normal(  # noqa: C901, PLR0912, PLR0915
         reasoning_effort_override = selected.reasoning_effort
     else:
         requested_model = model_override or orch._config.model
-        if requested_model == "auto":
+        if requested_model == AUTO_MODEL_SELECTOR:
             auto_target = orch.automatic_default_target(key)
             if auto_target is None:
                 raise ValueError("No available model satisfies the current model policy")

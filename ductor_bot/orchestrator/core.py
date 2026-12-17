@@ -15,7 +15,7 @@ from ductor_bot.background import (
 from ductor_bot.cli.process_registry import ProcessRegistry
 from ductor_bot.cli.service import CLIService, CLIServiceConfig
 from ductor_bot.cli.types import ModelSelectionOrigin
-from ductor_bot.config import AgentConfig
+from ductor_bot.config import AUTO_MODEL_SELECTOR, AgentConfig
 from ductor_bot.cron.manager import CronManager
 from ductor_bot.errors import (
     CLIError,
@@ -320,7 +320,18 @@ class Orchestrator:
             self._observers.codex_cache_obs.get_cache() if self._observers.codex_cache_obs else None
         )
         model_info = cache.get_model(model) if cache else None
-        return resolve_context_window(choice, model_info)
+        try:
+            return resolve_context_window(choice, model_info)
+        except ValueError:
+            logger.warning(
+                "Stored context choice invalid after model refresh; resetting to auto "
+                "provider=%s model=%s choice=%s",
+                provider,
+                model,
+                choice,
+            )
+            await self._sessions.set_context_choice(key, "auto")
+            return None
 
     async def route_task_submit(
         self,
@@ -348,7 +359,7 @@ class Orchestrator:
             ),
             session_target=session_target,
         )
-        if submit.user_id is not None:
+        if submit.inherit_context and submit.user_id is not None:
             submit.context_window = await self.topic_context_window(
                 key, selected.provider, selected.model
             )
@@ -425,11 +436,10 @@ class Orchestrator:
         configured = self._config.model
         available = self._providers.available_models()
         by_model = {(item.provider, item.model): item for item in available}
-        preferred = []
-        if configured != "auto":
-            preferred.append((self.models.provider_for(configured), configured))
-        preferred.append((provider, self.default_model_for_provider(provider)))
-        preferred.extend(sorted(by_model))
+        if configured == AUTO_MODEL_SELECTOR:
+            preferred = [(provider, self.default_model_for_provider(provider)), *sorted(by_model)]
+        else:
+            preferred = [(self.models.provider_for(configured), configured)]
         for pair in preferred:
             item = by_model.get(pair)
             if item is None or not is_model_allowed(
@@ -466,6 +476,14 @@ class Orchestrator:
         reasoning effort, but it cannot move a follow-up away from its context.
         """
         user_id = subject_id_for_key(key)
+        if session_target is not None and not self._providers.has_verified_inventory(
+            session_target.provider
+        ):
+            logger.warning(
+                "Pinned provider inventory unavailable provider=%s; preserving session target",
+                session_target.provider,
+            )
+            return session_target
         fallback = session_target
         if fallback is None:
             fallback = select_heuristic_model_target(
@@ -474,7 +492,7 @@ class Orchestrator:
                 prompt,
                 default_model=(
                     self.default_model_for_provider(self._config.provider)
-                    if self._config.model == "auto"
+                    if self._config.model == AUTO_MODEL_SELECTOR
                     else self._config.model
                 ),
                 provider_for=self.models.provider_for,
