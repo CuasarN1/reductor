@@ -178,7 +178,7 @@ class ProviderManager:
     def resolve_runtime_target(self, requested_model: str | None = None) -> tuple[str, str]:
         """Resolve requested model to the effective ``(model, provider)`` pair."""
         model_name = requested_model or self._config.model
-        if model_name == "auto":
+        if model_name == "auto" and self._config.model == "auto":
             provider = self._config.provider
             default = self.default_model_for_provider(provider)
             if not default:
