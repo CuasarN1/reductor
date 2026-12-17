@@ -590,7 +590,7 @@ Example:
     "router": {
       "enabled": true,
       "provider": "codex",
-      "model": "auto",
+      "model": "provider-default",
       "candidates": [],
       "reasoning_effort": "low",
       "timeout_seconds": 30.0,
@@ -829,21 +829,29 @@ For non-token field updates on a running agent, use `/agent_restart <name>` (or 
 
 ### v0.20.0 model and context migration
 
-`model: "auto"` selects the authenticated provider's discovered default for each
-new execution session. A configured explicit model remains a preferred pin while
-it is available. Existing execution sessions with history retain their model; if
-it disappears from the current inventory, the next turn starts a new provider
-session with a policy-approved available model. When the inventory cannot be
-read, the prior session is retained and a safe error is returned by the CLI.
+`model: "provider-default"` is the built-in and new-install default. It selects
+the authenticated provider's discovered default for each new execution session.
+An explicit model in an existing config remains a pin, even if it matches an old
+generated default: its origin cannot be established safely. No existing explicit
+value is rewritten. This deployment must be switched to `provider-default`
+separately during controlled activation. Gemini's explicit model alias `auto`
+remains valid; it is distinct from the semantic `provider-default` selector.
+An explicit pin is kept while it is available and is never silently replaced
+when unavailable. Existing execution sessions with history retain their model;
+if it disappears and the config uses `provider-default`, the next turn starts
+a new provider session with a policy-approved available model. When inventory
+cannot be read, the prior pinned session is retained; CLI errors surface normally.
 Selection logs record the chosen provider/model and router fallback.
 
 The stateless router resolves its model independently for each classification:
 `router.candidates` in order, then an explicit legacy `router.model` pin, then
 the provider's discovered default, then a deterministic available model. Set
-`router.model` to `"auto"` to remove the legacy pin. If no router inventory is
-available, deterministic policy-checked execution selection continues without a
-classifier call. Router reasoning effort is checked against the selected router
-model and falls back to its first supported effort.
+`router.model` to `"provider-default"` to remove the legacy pin. If no router
+inventory is available, deterministic policy-checked execution selection
+continues without a classifier call. Hardcoded Codex fallback IDs are excluded
+from both automatic router and automatic execution selection. Router reasoning
+effort is checked against the selected router model and falls back to its first
+supported effort.
 
 Telegram `/context` shows the current topic/user choice and the selected Codex
 model's nominal and effective context sizes. `/context auto` uses the model's
@@ -855,7 +863,12 @@ next turn. Codex receives typed `model_context_window` and
 `model_auto_compact_token_limit` overrides; the compaction limit is 90% of the
 selected window. When a choice changes on an existing Codex session, the next
 turn starts a fresh Codex provider session because the CLI cannot guarantee a
-safe context resize on resume. Other provider sessions and topic choices remain.
-Named sessions and user-originated task submissions inherit the topic choice;
-resumes use the current topic choice and start a fresh provider session when it
+safe context resize on resume. The menu and save response warn that previous
+conversation context will not carry over. If a stored size becomes invalid after
+a model refresh, it is reset to `auto` before the next ordinary, named, or task
+request. Other provider sessions and topic choices remain.
+Named sessions and task tools launched from an interactive Telegram topic
+inherit the topic choice through an explicit origin marker; infrastructure
+cron/webhook task calls do not. Resumes use the current topic choice and start a
+fresh provider session when it
 changes. Cron and webhook work does not inherit these choices.
