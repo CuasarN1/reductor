@@ -1,5 +1,36 @@
 # Changelog
 
+## v0.19.3 - 2026-12-18
+
+### Fixed
+
+- Each agent now initializes its workspace once during startup. Phase timings
+  help identify slow steps.
+- Rule sync skips caches and avoids scanning downloaded files, generated
+  output, and nested task artifacts. It still synchronizes rules at managed
+  roots and in individual cron task directories.
+- Stale provider rules are removed only from directories managed by bundled
+  templates. Linked directories and rules in user projects are preserved.
+- The upgrade message now identifies the release source in every supported
+  language.
+
+### Added
+
+- Opt-in AWG strict mode (`DUCTOR_AWG_STRICT=1`) validates the local proxy
+  configuration and Telegram TLS settings, pins provider and cron subprocess
+  proxy variables, and routes version and changelog requests through the proxy.
+- On POSIX systems, the main agent publishes readiness after Telegram startup,
+  a successful proxy CONNECT check, and validation of the coordinator's
+  challenge. The coordinator directory is `$DUCTOR_HOME/awg-current-user`,
+  defaulting to `~/.ductor/awg-current-user`.
+
+### Upgrade notes
+
+Strict mode requires a local HTTP proxy at `127.0.0.1:10809` and an external
+readiness coordinator. It disables Matrix, Docker execution, and built-in
+package upgrades. Native programs can ignore proxy variables, so system-wide
+traffic restrictions still require OS controls. Strict mode is off by default.
+
 ## v0.19.2 - 2026-07-16
 
 ### Fixed

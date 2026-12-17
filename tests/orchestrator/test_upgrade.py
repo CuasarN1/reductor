@@ -119,11 +119,11 @@ class TestCmdUpgrade:
     ) -> None:
         info = VersionInfo(
             current="0.19.1",
-            latest="0.19.2",
+            latest="0.19.3",
             update_available=True,
             summary="Fork release",
             source="github",
-            release_url="https://github.com/CuasarN1/reductor/releases/tag/v0.19.2",
+            release_url="https://github.com/CuasarN1/reductor/releases/tag/v0.19.3",
             source_repo="CuasarN1/reductor",
         )
         with (
@@ -137,7 +137,7 @@ class TestCmdUpgrade:
         assert "CuasarN1/reductor" in result.text
         assert result.buttons is not None
         all_buttons = [b for row in result.buttons.rows for b in row]
-        assert any(b.callback_data == "upg:cl:0.19.2" for b in all_buttons)
+        assert any(b.callback_data == "upg:cl:0.19.3" for b in all_buttons)
         assert all(not b.callback_data.startswith("upg:yes:") for b in all_buttons)
 
     async def test_dev_mode_rejects_upgrade(self, orch: Orchestrator) -> None:
