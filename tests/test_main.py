@@ -22,6 +22,25 @@ _SERVICE = "ductor_bot.cli_commands.service"
 class TestLoadConfig:
     """Test config loading, creation, and smart-merge."""
 
+    def test_does_not_initialize_workspace(self, tmp_path: Path) -> None:
+        """Workspace ownership belongs to AgentStack, not config loading."""
+        from ductor_bot.__main__ import load_config
+
+        home = tmp_path / ".ductor"
+        config_dir = home / "config"
+        config_dir.mkdir(parents=True)
+        (config_dir / "config.json").write_text('{"telegram_token": "TOKEN"}')
+        paths = DuctorPaths(
+            ductor_home=home,
+            home_defaults=tmp_path / "framework" / "workspace",
+            framework_root=tmp_path / "framework",
+        )
+
+        with patch("ductor_bot.__main__.resolve_paths", return_value=paths):
+            load_config()
+
+        assert not paths.workspace.exists()
+
     def test_creates_config_from_example(self, tmp_path: Path) -> None:
         from ductor_bot.__main__ import load_config
 
@@ -34,8 +53,7 @@ class TestLoadConfig:
         with patch("ductor_bot.__main__.resolve_paths") as mock_paths:
             paths = DuctorPaths(ductor_home=home, home_defaults=fw / "workspace", framework_root=fw)
             mock_paths.return_value = paths
-            with patch("ductor_bot.__main__.init_workspace"):
-                config = load_config()
+            config = load_config()
 
         assert config.telegram_token == "TEST"
         assert paths.config_path.exists()
@@ -54,8 +72,7 @@ class TestLoadConfig:
         with patch("ductor_bot.__main__.resolve_paths") as mock_paths:
             paths = DuctorPaths(ductor_home=home, home_defaults=fw / "workspace", framework_root=fw)
             mock_paths.return_value = paths
-            with patch("ductor_bot.__main__.init_workspace"):
-                config = load_config()
+            config = load_config()
 
         assert config.telegram_token == "MY_TOKEN"
         assert config.provider == "codex"
@@ -74,8 +91,7 @@ class TestLoadConfig:
         with patch("ductor_bot.__main__.resolve_paths") as mock_paths:
             paths = DuctorPaths(ductor_home=home, home_defaults=fw / "workspace", framework_root=fw)
             mock_paths.return_value = paths
-            with patch("ductor_bot.__main__.init_workspace"):
-                config = load_config()
+            config = load_config()
 
         assert config.streaming.enabled is True
         assert config.gemini_api_key is None
@@ -92,8 +108,7 @@ class TestLoadConfig:
         with patch("ductor_bot.__main__.resolve_paths") as mock_paths:
             paths = DuctorPaths(ductor_home=home, home_defaults=fw / "workspace", framework_root=fw)
             mock_paths.return_value = paths
-            with patch("ductor_bot.__main__.init_workspace"):
-                config = load_config()
+            config = load_config()
 
         assert paths.config_path.exists()
         assert config.provider == "claude"
@@ -114,8 +129,7 @@ class TestLoadConfig:
         with patch("ductor_bot.__main__.resolve_paths") as mock_paths:
             paths = DuctorPaths(ductor_home=home, home_defaults=fw / "workspace", framework_root=fw)
             mock_paths.return_value = paths
-            with patch("ductor_bot.__main__.init_workspace"):
-                config = load_config()
+            config = load_config()
 
         assert config.gemini_api_key is None
         merged = json.loads((config_dir / "config.json").read_text(encoding="utf-8"))

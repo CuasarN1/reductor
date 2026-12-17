@@ -28,7 +28,6 @@ from ductor_bot.cli.auth import (
 )
 from ductor_bot.config import DEFAULT_EMPTY_GEMINI_API_KEY, AgentConfig, deep_merge_config
 from ductor_bot.i18n import t_rich
-from ductor_bot.workspace.init import init_workspace
 from ductor_bot.workspace.paths import resolve_paths
 
 _BANNER_PATH = Path(__file__).resolve().parent.parent / "_banner.txt"
@@ -630,7 +629,6 @@ def _write_config(cfg: _WizardConfig) -> Path:
 
     atomic_json_save(config_path, merged)
 
-    init_workspace(paths)
     return config_path
 
 

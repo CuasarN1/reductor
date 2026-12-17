@@ -262,6 +262,40 @@ def test_cleanup_removes_agents_md_when_only_claude(mock_paths: DuctorPaths) -> 
         assert (mock_paths.ductor_home / "config" / "CLAUDE.md").exists()
 
 
+def test_cleanup_only_touches_template_backed_directories(mock_paths: DuctorPaths) -> None:
+    """Provider cleanup must not recursively inspect or modify runtime trees."""
+    managed = mock_paths.ductor_home / "config" / "AGENTS.md"
+    unmanaged = mock_paths.ductor_home / "workspace" / "tasks" / "large-repo" / "AGENTS.md"
+    managed.parent.mkdir(parents=True, exist_ok=True)
+    unmanaged.parent.mkdir(parents=True, exist_ok=True)
+    managed.write_text("# stale managed rules")
+    unmanaged.write_text("# task-owned rules")
+
+    auth = {
+        "claude": AuthResult(provider="claude", status=AuthStatus.AUTHENTICATED),
+        "codex": AuthResult(provider="codex", status=AuthStatus.NOT_FOUND),
+    }
+
+    with patch("ductor_bot.cli.auth.check_all_auth", return_value=auth):
+        RulesSelector(mock_paths).deploy_rules()
+
+    assert not managed.exists()
+    assert unmanaged.read_text() == "# task-owned rules"
+
+
+def test_deploy_skips_linked_destination(mock_paths: DuctorPaths, tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "AGENTS.md").write_text("user rules")
+    (mock_paths.ductor_home / "config").symlink_to(project, target_is_directory=True)
+    auth = {"claude": AuthResult(provider="claude", status=AuthStatus.AUTHENTICATED)}
+    with patch("ductor_bot.cli.auth.check_all_auth", return_value=auth):
+        RulesSelector(mock_paths).deploy_rules()
+
+    assert (project / "AGENTS.md").read_text() == "user rules"
+    assert not (project / "CLAUDE.md").exists()
+
+
 def test_cleanup_removes_claude_md_when_only_codex(mock_paths: DuctorPaths) -> None:
     """Test that stale CLAUDE.md files are removed when only Codex is authenticated.
 

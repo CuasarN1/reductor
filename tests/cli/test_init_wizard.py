@@ -34,10 +34,7 @@ def test_write_config_ignores_corrupt_existing_json(tmp_path: Path) -> None:
     paths.config_path.parent.mkdir(parents=True, exist_ok=True)
     paths.config_path.write_text("{broken json", encoding="utf-8")
 
-    with (
-        patch("ductor_bot.cli.init_wizard.resolve_paths", return_value=paths),
-        patch("ductor_bot.cli.init_wizard.init_workspace"),
-    ):
+    with patch("ductor_bot.cli.init_wizard.resolve_paths", return_value=paths):
         out = _write_config(
             _WizardConfig(
                 transport="telegram",
@@ -54,6 +51,7 @@ def test_write_config_ignores_corrupt_existing_json(tmp_path: Path) -> None:
     assert data["allowed_user_ids"] == [1234]
     assert data["user_timezone"] == "UTC"
     assert data["gemini_api_key"] == "null"
+    assert not paths.workspace.exists()
 
 
 def test_write_config_normalizes_existing_null_gemini_api_key(tmp_path: Path) -> None:
@@ -61,10 +59,7 @@ def test_write_config_normalizes_existing_null_gemini_api_key(tmp_path: Path) ->
     paths.config_path.parent.mkdir(parents=True, exist_ok=True)
     paths.config_path.write_text('{"gemini_api_key": null}', encoding="utf-8")
 
-    with (
-        patch("ductor_bot.cli.init_wizard.resolve_paths", return_value=paths),
-        patch("ductor_bot.cli.init_wizard.init_workspace"),
-    ):
+    with patch("ductor_bot.cli.init_wizard.resolve_paths", return_value=paths):
         _write_config(
             _WizardConfig(
                 transport="telegram",

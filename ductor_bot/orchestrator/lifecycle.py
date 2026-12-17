@@ -34,7 +34,7 @@ async def create_orchestrator(
 ) -> Orchestrator:
     """Async factory: build an Orchestrator.
 
-    Workspace must already be initialized by the caller (``__main__.load_config``).
+    Workspace must already be initialized by the caller (``AgentStack.create``).
     """
     from ductor_bot.orchestrator.core import Orchestrator
 

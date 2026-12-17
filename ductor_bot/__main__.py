@@ -47,7 +47,6 @@ from ductor_bot.config import (
 )
 from ductor_bot.i18n import t_rich
 from ductor_bot.infra.json_store import atomic_json_save
-from ductor_bot.workspace.init import init_workspace
 from ductor_bot.workspace.paths import resolve_paths
 
 logger = logging.getLogger(__name__)
@@ -150,7 +149,6 @@ def load_config() -> AgentConfig:
         atomic_json_save(config_path, merged)
         logger.info("Extended config with new default fields")
 
-    init_workspace(paths)
     return AgentConfig.model_validate(merged)
 
 

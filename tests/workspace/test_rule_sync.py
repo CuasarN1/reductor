@@ -7,8 +7,31 @@ import contextlib
 import os
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 from ductor_bot.workspace.init import sync_rule_files, watch_rule_files
+
+
+def _write_rule_pair(directory: Path, *, current: str = "current", stale: str = "stale") -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    claude = directory / "CLAUDE.md"
+    agents = directory / "AGENTS.md"
+    claude.write_text(current)
+    agents.write_text(stale)
+    os.utime(agents, (0, 0))
+
+
+def _guard_scandir(forbidden: set[Path]):
+    real_scandir = os.scandir
+
+    def guarded(path: os.PathLike[str] | str):
+        candidate = Path(path)
+        if candidate in forbidden:
+            msg = f"pruned directory was scanned: {candidate}"
+            raise AssertionError(msg)
+        return real_scandir(path)
+
+    return guarded
 
 
 def test_sync_does_not_create_missing_files(tmp_path: Path) -> None:
@@ -117,6 +140,58 @@ def test_sync_skips_venv_and_dotdirs(tmp_path: Path) -> None:
 
     assert not (venv_dir / "AGENTS.md").exists()
     assert not (pycache / "AGENTS.md").exists()
+
+
+def test_sync_prunes_ignored_directories_before_descent(tmp_path: Path) -> None:
+    """Ignored trees must never be opened by the filesystem walker."""
+    ignored = {tmp_path / name for name in (".git", ".venv", "node_modules", "__pycache__")}
+    for directory in ignored:
+        _write_rule_pair(directory)
+
+    with patch("ductor_bot.workspace.init.os.scandir", side_effect=_guard_scandir(ignored)):
+        sync_rule_files(tmp_path)
+
+    for directory in ignored:
+        assert (directory / "AGENTS.md").read_text() == "stale"
+
+
+def test_sync_runtime_roots_without_descending(tmp_path: Path) -> None:
+    """Managed root rules sync, while task/output/download contents stay untouched."""
+    runtime_roots = {tmp_path / name for name in ("tasks", "output_to_user", "telegram_files")}
+    nested_dirs: list[Path] = []
+    for directory in runtime_roots:
+        _write_rule_pair(directory, current="managed root")
+        nested = directory / "large-repository"
+        _write_rule_pair(nested, current="must not propagate")
+        nested_dirs.append(nested)
+
+    with patch(
+        "ductor_bot.workspace.init.os.scandir",
+        side_effect=_guard_scandir(runtime_roots),
+    ):
+        sync_rule_files(tmp_path)
+
+    for directory in runtime_roots:
+        assert (directory / "AGENTS.md").read_text() == "managed root"
+    for nested in nested_dirs:
+        assert (nested / "AGENTS.md").read_text() == "stale"
+
+
+def test_sync_cron_task_roots_without_descending(tmp_path: Path) -> None:
+    """Cron task rules remain managed without scanning task-owned artifacts."""
+    task_root = tmp_path / "cron_tasks" / "daily-report"
+    _write_rule_pair(task_root, current="task rules")
+    nested = task_root / "repository"
+    _write_rule_pair(nested, current="must not propagate")
+
+    with patch(
+        "ductor_bot.workspace.init.os.scandir",
+        side_effect=_guard_scandir({task_root}),
+    ):
+        sync_rule_files(tmp_path)
+
+    assert (task_root / "AGENTS.md").read_text() == "task rules"
+    assert (nested / "AGENTS.md").read_text() == "stale"
 
 
 # -- watch_rule_files (async watcher) --

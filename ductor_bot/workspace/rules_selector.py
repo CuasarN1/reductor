@@ -151,6 +151,7 @@ class RulesSelector:
         )
 
         template_dirs = self.discover_template_directories()
+        managed_dirs: list[Path] = []
         deployed_count = 0
 
         for template_dir in template_dirs:
@@ -161,6 +162,13 @@ class RulesSelector:
                 logger.warning("Template dir outside home_defaults: %s", template_dir)
                 continue
 
+            dst_dir = self._paths.ductor_home / rel_path
+            # A linked destination can point at an unrelated project.
+            if dst_dir.resolve() != self._paths.ductor_home.resolve() / rel_path:
+                logger.warning("Skipping linked rule directory: %s", dst_dir)
+                continue
+            managed_dirs.append(dst_dir)
+
             # Find best template for this directory
             template = self.get_best_template(template_dir)
             if not template:
@@ -168,7 +176,6 @@ class RulesSelector:
                 continue
 
             # Deploy based on auth status
-            dst_dir = self._paths.ductor_home / rel_path
             dst_dir.mkdir(parents=True, exist_ok=True)
 
             try:
@@ -205,13 +212,14 @@ class RulesSelector:
         )
 
         # Cleanup: Remove stale files that don't match current auth status
-        self._cleanup_stale_files()
+        self._cleanup_stale_files(managed_dirs)
 
-    def _cleanup_stale_files(self) -> None:
+    def _cleanup_stale_files(self, managed_dirs: list[Path]) -> None:
         """Remove rule files that don't match current auth status.
 
-        Removes CLAUDE.md, AGENTS.md, or GEMINI.md files for providers
-        that are not currently authenticated.
+        Only template-backed destination directories are touched.  Runtime
+        trees can contain repositories and user-owned rule files, so a global
+        recursive search is both unsafe and needlessly expensive.
         """
         stale: list[tuple[str, str]] = []
         if not self._claude_authenticated:
@@ -222,7 +230,7 @@ class RulesSelector:
             stale.append(("GEMINI.md", "Gemini"))
 
         for filename, provider_name in stale:
-            removed = self._remove_files_by_name(filename)
+            removed = self._remove_files_by_name(filename, managed_dirs)
             if removed > 0:
                 logger.info(
                     "Cleaned up %d stale %s files (%s not authenticated)",
@@ -231,34 +239,26 @@ class RulesSelector:
                     provider_name,
                 )
 
-    def _remove_files_by_name(self, filename: str) -> int:
-        """Remove all files with given name in ~/.ductor/.
-
-        Skips files inside ``workspace/cron_tasks/`` — those are user-owned
-        rule files created per task and must not be deleted on auth-status
-        changes.
+    @staticmethod
+    def _remove_files_by_name(filename: str, managed_dirs: list[Path]) -> int:
+        """Remove *filename* directly from template-backed destinations.
 
         Args:
             filename: Name of files to remove (e.g., "CLAUDE.md" or "AGENTS.md")
+            managed_dirs: Exact directories managed by bundled rule templates.
 
         Returns:
             Number of files removed
         """
-        cron_tasks_path = self._paths.ductor_home / "workspace" / "cron_tasks"
         removed_count = 0
-        for file_path in self._paths.ductor_home.rglob(filename):
+        for directory in managed_dirs:
+            file_path = directory / filename
             if not file_path.is_file():
-                continue
-            # Protect user-owned cron task rule files
-            if file_path.is_relative_to(cron_tasks_path):
-                logger.debug("Skipping user-owned cron task file: %s", file_path)
                 continue
             try:
                 file_path.unlink()
                 removed_count += 1
-                logger.debug(
-                    "Removed stale file: %s", file_path.relative_to(self._paths.ductor_home)
-                )
+                logger.debug("Removed stale managed rule file: %s", file_path)
             except OSError:
                 logger.exception("Failed to remove stale file: %s", file_path)
 

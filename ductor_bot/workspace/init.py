@@ -5,8 +5,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import shutil
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from time import monotonic
 
 from ductor_bot.infra.atomic_io import atomic_text_save
 from ductor_bot.workspace.cron_tasks import ensure_task_rule_files
@@ -49,7 +53,32 @@ _SKIP_FILES = frozenset(
     }
 )
 
-_SKIP_DIRS = frozenset({".venv", ".git", ".mypy_cache", "__pycache__", "node_modules"})
+_SKIP_DIRS = frozenset(
+    {
+        ".git",
+        ".mypy_cache",
+        ".nox",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".tox",
+        ".venv",
+        "__pycache__",
+        "node_modules",
+    }
+)
+
+# Runtime-data directories may contain repositories, virtualenvs, downloaded
+# files, or generated output.  Their root rule files are framework-managed and
+# still need sibling synchronization, but descending into their contents is
+# both unnecessary and potentially extremely expensive.
+_RULE_SYNC_TERMINAL_ROOT_DIRS = frozenset(
+    {"api_files", "matrix_files", "output_to_user", "tasks", "telegram_files"}
+)
+
+# Cron task rule files live at ``cron_tasks/<task>/``.  Visit those managed
+# roots, but do not walk task-owned scripts, virtualenvs, or artifacts below
+# them.
+_CRON_TASKS_DIR = "cron_tasks"
 
 
 # ---------------------------------------------------------------------------
@@ -199,27 +228,63 @@ def sync_rule_files(root: Path) -> None:
 
     For each directory under root (including root itself):
     - Find the newest rule file among the three by mtime.
-    - Copy the newest to all others that exist or are missing.
+    - Copy the newest to older siblings that already exist.
     - Skip directories in _SKIP_DIRS.
+    """
+    for directory in _iter_rule_directories(root):
+        _sync_group(directory)
+
+
+def _iter_rule_directories(root: Path) -> Iterator[Path]:
+    """Yield rule-bearing directories without entering runtime-heavy trees.
+
+    ``os.walk(topdown=True)`` lets us remove ignored directories from
+    ``dirnames`` before the filesystem walker descends into them.  Runtime
+    directories and cron task roots are yielded once so their directly managed
+    rule files still synchronize, then treated as terminal nodes.
     """
     if not root.is_dir():
         return
-    _sync_group(root)
-    try:
-        entries = list(root.rglob("*"))
-    except PermissionError:
-        logger.debug("Permission denied walking %s, skipping rule-file sync subtree", root)
-        return
-    for dirpath in entries:
-        try:
-            is_dir = dirpath.is_dir()
-        except PermissionError:
-            continue
-        if not is_dir:
-            continue
-        if any(part in _SKIP_DIRS for part in dirpath.parts):
-            continue
-        _sync_group(dirpath)
+
+    def _on_error(exc: OSError) -> None:
+        logger.debug("Unable to walk rule-file sync subtree: %s", exc)
+
+    for dirpath, dirnames, _filenames in os.walk(
+        root,
+        topdown=True,
+        onerror=_on_error,
+        followlinks=False,
+    ):
+        directory = Path(dirpath)
+        relative = directory.relative_to(root)
+        terminal_children: list[Path] = []
+        descend: list[str] = []
+
+        for name in dirnames:
+            child = directory / name
+            try:
+                is_symlink = child.is_symlink()
+            except OSError:
+                logger.debug("Unable to inspect rule-file sync directory: %s", child)
+                continue
+
+            if is_symlink or name in _SKIP_DIRS:
+                continue
+
+            is_runtime_root = relative == Path() and name in _RULE_SYNC_TERMINAL_ROOT_DIRS
+            is_cron_task_root = relative == Path(_CRON_TASKS_DIR)
+            if is_runtime_root or is_cron_task_root:
+                terminal_children.append(child)
+            else:
+                descend.append(name)
+
+        # Mutating dirnames is what prevents os.walk from scanning the pruned
+        # subtrees.  Merely filtering yielded paths would still pay the full IO
+        # cost, which caused multi-minute startup delays on large workspaces.
+        dirnames[:] = descend
+
+        yield directory
+        yield from terminal_children
 
 
 def _sync_group(directory: Path) -> None:
@@ -338,27 +403,56 @@ def _ensure_required_dirs(paths: DuctorPaths) -> None:
             logger.info("Created missing directory: %s", d)
 
 
+@contextmanager
+def _timed_init_phase(name: str) -> Iterator[None]:
+    """Log elapsed time for one workspace initialization phase."""
+    started = monotonic()
+    try:
+        yield
+    finally:
+        logger.info(
+            "Workspace init phase completed phase=%s duration_ms=%d",
+            name,
+            round((monotonic() - started) * 1000),
+        )
+
+
 def init_workspace(paths: DuctorPaths) -> None:
     """Initialize the workspace: defaults sync, rule sync, config merge, cleanup."""
+    started = monotonic()
     logger.info("Workspace init started home=%s", paths.ductor_home)
-    _migrate_tasks_to_cron_tasks(paths)
-    sync_bundled_skills(paths)
-    _sync_home_defaults(paths)
-    _ensure_required_dirs(paths)
+
+    with _timed_init_phase("defaults"):
+        _migrate_tasks_to_cron_tasks(paths)
+        sync_bundled_skills(paths)
+        _sync_home_defaults(paths)
+        _ensure_required_dirs(paths)
 
     # Deploy provider-specific rule files based on CLI auth status
-    try:
-        selector = RulesSelector(paths)
-        selector.deploy_rules()
-    except Exception:
-        logger.exception("Failed to deploy rule files")
+    with _timed_init_phase("rule_deploy"):
+        try:
+            selector = RulesSelector(paths)
+            selector.deploy_rules()
+        except Exception:
+            logger.exception("Failed to deploy rule files")
 
-    ensure_task_rule_files(paths.cron_tasks_dir)
-    sync_rule_files(paths.workspace)
-    _smart_merge_config(paths)
-    _clean_orphan_symlinks(paths)
-    sync_skills(paths)
-    logger.info("Workspace init completed")
+    with _timed_init_phase("cron_rule_backfill"):
+        ensure_task_rule_files(paths.cron_tasks_dir)
+
+    with _timed_init_phase("rule_sync"):
+        sync_rule_files(paths.workspace)
+
+    with _timed_init_phase("config_cleanup"):
+        _smart_merge_config(paths)
+        _clean_orphan_symlinks(paths)
+
+    with _timed_init_phase("skill_sync"):
+        sync_skills(paths)
+
+    logger.info(
+        "Workspace init completed duration_ms=%d",
+        round((monotonic() - started) * 1000),
+    )
 
 
 # ---------------------------------------------------------------------------
