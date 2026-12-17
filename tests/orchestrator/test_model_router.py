@@ -30,6 +30,7 @@ def _codex_model(model_id: str) -> CodexModelInfo:
 
 
 def _enable_codex_inventory(orch: Orchestrator) -> None:
+    orch._config.model = "provider-default"
     cache = CodexModelCache(
         "now",
         [

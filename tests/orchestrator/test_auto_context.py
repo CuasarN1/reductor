@@ -154,12 +154,18 @@ def test_task_context_survives_registry_roundtrip() -> None:
         model="gpt-test",
         status="done",
         context_window=800_000,
+        context_signature="gpt-test:800000",
+        inherit_context=True,
     )
     restored = TaskEntry.from_dict(entry.to_dict())
     assert restored.context_window == 800_000
+    assert restored.context_signature == "gpt-test:800000"
+    assert restored.inherit_context
     legacy = entry.to_dict()
     del legacy["context_window"]
     assert TaskEntry.from_dict(legacy).context_window is None
+    del legacy["context_signature"]
+    assert TaskEntry.from_dict(legacy).context_signature == ""
 
 
 def test_recommended_model_used_when_default_missing() -> None:
@@ -573,3 +579,124 @@ async def test_infrastructure_task_does_not_inherit_topic_context(orch: object) 
     await orch.route_task_submit(submit, None)
     assert submit.context_window is None
     assert (await orch._sessions.get_active(key)).context_choices["111"] == "max"
+
+
+@pytest.mark.parametrize("router_enabled", [False, True])
+async def test_explicit_pin_never_falls_through_to_new_inventory(
+    orch: object, router_enabled: bool
+) -> None:
+    from ductor_bot.config import ModelRouterConfig
+    from ductor_bot.orchestrator.core import Orchestrator
+
+    assert isinstance(orch, Orchestrator)
+    orch._config.provider = "codex"
+    orch._config.model = "gpt-pinned"
+    orch._config.model_policy.router = ModelRouterConfig(enabled=router_enabled)
+    orch._providers._available_providers = frozenset({"codex"})
+    orch._providers._codex_cache_fn = lambda: CodexModelCache(
+        "live", [model("gpt-new", efforts=("low",))]
+    )
+    key = SessionKey.telegram(111, 1, 111)
+    with pytest.raises(ValueError, match="Pinned model gpt-pinned is no longer available"):
+        await orch.select_execution_target(key, "continue")
+    orch._providers._codex_cache_fn = lambda: None
+    selected = await orch.select_execution_target(key, "continue")
+    assert selected is not None
+    assert selected.model == "gpt-pinned"
+
+
+async def test_effective_max_refresh_splits_and_persists(orch: object) -> None:
+    from unittest.mock import MagicMock
+
+    from ductor_bot.orchestrator.core import Orchestrator
+    from ductor_bot.orchestrator.flows import _prepare_normal
+
+    assert isinstance(orch, Orchestrator)
+    key = SessionKey.telegram(111, 1, 111)
+    orch._config.provider = "codex"
+    orch._config.model = "provider-default"
+    observer = MagicMock()
+    observer.get_cache.return_value = CodexModelCache("old", [model("gpt-test", default=True)])
+    orch._observers.codex_cache_obs = observer
+    orch._providers._available_providers = frozenset({"codex"})
+    orch._providers._codex_cache_fn = observer.get_cache
+    await orch._sessions.set_context_choice(key, "max")
+    first, _ = await _prepare_normal(orch, key, "first")
+    assert first.context_window_override == 800_000
+    session = await orch._sessions.get_active(key)
+    assert session is not None
+    session.session_id = "old-codex-id"
+    await orch._sessions.update_session(session)
+    observer.get_cache.return_value = CodexModelCache(
+        "new",
+        [
+            CodexModelInfo(
+                "gpt-test",
+                "test",
+                "",
+                ("low",),
+                "low",
+                True,
+                context_window=200_000,
+                max_context_window=300_000,
+            )
+        ],
+    )
+    second, _ = await _prepare_normal(orch, key, "second")
+    assert second.context_window_override == 300_000
+    assert second.resume_session is None
+    saved = await orch._sessions.get_active(key)
+    assert saved is not None
+    assert saved.applied_context_effective["codex"] == "gpt-test:300000"
+    saved.session_id = "new-codex-id"
+    await orch._sessions.update_session(saved)
+    third, _ = await _prepare_normal(orch, key, "third")
+    assert third.resume_session == "new-codex-id"
+
+
+async def test_legacy_applied_max_without_effective_size_splits(tmp_path: Path) -> None:
+    manager = SessionManager(tmp_path / "sessions.json", AgentConfig(provider="codex"))
+    key = SessionKey.telegram(111, 1, 111)
+    await manager.set_context_choice(key, "max")
+    session = await manager.get_active(key)
+    assert session is not None
+    session.applied_context["codex"] = "max"
+    session.session_id = "old"
+    await manager.update_session(session)
+    restarted = SessionManager(tmp_path / "sessions.json", AgentConfig(provider="codex"))
+    _choice, changed = await restarted.prepare_context_choice(key, "codex", "gpt-test:300000")
+    assert changed
+    assert (await restarted.get_active(key)).session_id == ""
+
+
+def test_named_effective_context_refresh_and_restart(tmp_path: Path) -> None:
+    from ductor_bot.session.named import NamedSessionRegistry
+
+    path = tmp_path / "named.json"
+    registry = NamedSessionRegistry(path)
+    named = registry.create(111, "codex", "gpt-test", "prompt")
+    assert registry.set_context_window(111, named.name, 800_000, "gpt-test:800000")
+    named.session_id = "old"
+    registry._persist()
+    restarted = NamedSessionRegistry(path)
+    recovered = restarted.get(111, named.name)
+    assert recovered is not None
+    assert recovered.context_signature == "gpt-test:800000"
+    assert restarted.set_context_window(111, named.name, 300_000, "gpt-test:300000")
+    assert recovered.session_id == ""
+
+
+async def test_auto_default_change_splits_after_restart(tmp_path: Path) -> None:
+    path = tmp_path / "sessions.json"
+    key = SessionKey.telegram(111, 1, 111)
+    manager = SessionManager(path, AgentConfig(provider="codex"))
+    await manager.set_context_choice(key, "auto")
+    await manager.prepare_context_choice(key, "codex", "gpt-test:200000")
+    current = await manager.get_active(key)
+    assert current is not None
+    current.session_id = "old"
+    await manager.update_session(current)
+    restarted = SessionManager(path, AgentConfig(provider="codex"))
+    _choice, changed = await restarted.prepare_context_choice(key, "codex", "gpt-test:150000")
+    assert changed
+    assert (await restarted.get_active(key)).session_id == ""

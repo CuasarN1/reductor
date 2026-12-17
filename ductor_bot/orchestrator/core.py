@@ -333,6 +333,17 @@ class Orchestrator:
             await self._sessions.set_context_choice(key, "auto")
             return None
 
+    def context_signature(self, provider: str, model: str, window: int | None) -> str:
+        """Identity and effective size of a Codex context, including model default."""
+        if provider != "codex":
+            return ""
+        cache = (
+            self._observers.codex_cache_obs.get_cache() if self._observers.codex_cache_obs else None
+        )
+        info = cache.get_model(model) if cache else None
+        effective = window if window is not None else (info.context_window if info else None)
+        return f"{model}:{effective if effective is not None else 'unknown'}"
+
     async def route_task_submit(
         self,
         submit: TaskSubmit,
@@ -362,6 +373,9 @@ class Orchestrator:
         if submit.inherit_context and submit.user_id is not None:
             submit.context_window = await self.topic_context_window(
                 key, selected.provider, selected.model
+            )
+            submit.context_signature = self.context_signature(
+                selected.provider, selected.model, submit.context_window
             )
         return selected
 
@@ -462,7 +476,7 @@ class Orchestrator:
             return SelectedModelTarget(item.model, item.provider, effort)
         return None
 
-    async def select_execution_target(  # noqa: C901
+    async def select_execution_target(  # noqa: C901, PLR0912
         self,
         key: SessionKey,
         prompt: str,
@@ -476,6 +490,29 @@ class Orchestrator:
         reasoning effort, but it cannot move a follow-up away from its context.
         """
         user_id = subject_id_for_key(key)
+        pinned = session_target
+        if pinned is None and self._config.model != AUTO_MODEL_SELECTOR:
+            pinned = SelectedModelTarget(
+                self._config.model, self.models.provider_for(self._config.model)
+            )
+        if pinned is not None:
+            if self._providers.has_verified_inventory(
+                pinned.provider
+            ) and not self._providers.is_available_model(pinned.provider, pinned.model):
+                raise ValueError(
+                    f"Pinned model {pinned.model} is no longer available; choose another model"
+                )
+            if session_target is None:
+                denial = request_policy_denial(
+                    self._config,
+                    user_id,
+                    pinned.model,
+                    provider=pinned.provider,
+                    reasoning_effort=pinned.reasoning_effort or self._config.reasoning_effort,
+                )
+                if denial:
+                    raise ValueError(denial)
+                return pinned
         if session_target is not None and not self._providers.has_verified_inventory(
             session_target.provider
         ):
@@ -1072,7 +1109,12 @@ class Orchestrator:
             selected.provider,
             selected.model,
         )
-        self._named_sessions.set_context_window(chat_id, ns.name, context_window)
+        self._named_sessions.set_context_window(
+            chat_id,
+            ns.name,
+            context_window,
+            self.context_signature(selected.provider, selected.model, context_window),
+        )
         exec_config = resolve_cli_config(self._config, self._observers.codex_cache)
         sub = BackgroundSubmit(
             chat_id=chat_id,
@@ -1084,6 +1126,7 @@ class Orchestrator:
             model_selection_origin=model_selection_origin,
             session_name=ns.name,
             context_window=context_window,
+            inherit_topic_context=True,
             provider_override=selected.provider,
             model_override=selected.model,
         )
@@ -1141,7 +1184,12 @@ class Orchestrator:
         context_window = await self.topic_context_window(
             SessionKey.telegram(chat_id, thread_id, effective_user_id), ns.provider, ns.model
         )
-        self._named_sessions.set_context_window(chat_id, session_name, context_window)
+        self._named_sessions.set_context_window(
+            chat_id,
+            session_name,
+            context_window,
+            self.context_signature(ns.provider, ns.model, context_window),
+        )
         self._named_sessions.mark_running(chat_id, session_name, prompt)
         exec_config = resolve_cli_config(self._config, self._observers.codex_cache)
         sub = BackgroundSubmit(
@@ -1154,6 +1202,7 @@ class Orchestrator:
             model_selection_origin="infrastructure",
             session_name=session_name,
             context_window=context_window,
+            inherit_topic_context=True,
             resume_session_id=ns.session_id,
             provider_override=ns.provider,
             model_override=ns.model,

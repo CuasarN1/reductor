@@ -99,6 +99,7 @@ class SessionData:
     provider_sessions: dict[str, ProviderSessionData] = field(default_factory=dict)
     context_choices: dict[str, str] = field(default_factory=dict)
     applied_context: dict[str, str] = field(default_factory=dict)
+    applied_context_effective: dict[str, str] = field(default_factory=dict)
 
     def __init__(self, chat_id: int, **raw: object) -> None:
         """Create session data from current or legacy serialized fields."""
@@ -112,6 +113,7 @@ class SessionData:
         provider_sessions = _as_mapping(raw.pop("provider_sessions", None))
         context_choices = _as_mapping(raw.pop("context_choices", None))
         applied_context = _as_mapping(raw.pop("applied_context", None))
+        applied_context_effective = _as_mapping(raw.pop("applied_context_effective", None))
 
         # Backward compatibility for old JSON/tests.
         session_id = _as_optional_str(raw.pop("session_id", None))
@@ -144,6 +146,9 @@ class SessionData:
         self.provider_sessions = migrated
         self.context_choices = {str(k): str(v) for k, v in (context_choices or {}).items()}
         self.applied_context = {str(k): str(v) for k, v in (applied_context or {}).items()}
+        self.applied_context_effective = {
+            str(k): str(v) for k, v in (applied_context_effective or {}).items()
+        }
 
         if raw:
             logger.warning("SessionData: unknown keys ignored: %s", list(raw.keys()))
@@ -343,6 +348,7 @@ class SessionManager:
             provider_sessions={},
             context_choices=existing.context_choices if existing else {},
             applied_context=existing.applied_context if existing else {},
+            applied_context_effective=existing.applied_context_effective if existing else {},
         )
         sessions[skey] = new
         await self._save(sessions)
@@ -366,7 +372,9 @@ class SessionManager:
             session.context_choices[str(key.user_id or key.chat_id)] = choice
             await self._save(sessions)
 
-    async def prepare_context_choice(self, key: SessionKey, provider: str) -> tuple[str, bool]:
+    async def prepare_context_choice(
+        self, key: SessionKey, provider: str, effective: str = ""
+    ) -> tuple[str, bool]:
         """Snapshot choice for a turn; split Codex history when the window changes."""
         async with self._lock:
             sessions = await self._load()
@@ -376,11 +384,24 @@ class SessionManager:
             user = str(key.user_id or key.chat_id)
             choice = session.context_choices.get(user, "auto")
             previous = session.applied_context.get(provider, "auto")
-            changed = provider == "codex" and choice != previous
+            old_effective = session.applied_context_effective.get(provider)
+            changed = provider == "codex" and (
+                choice != previous
+                or (old_effective is not None and bool(effective) and old_effective != effective)
+                or (
+                    old_effective is None
+                    and bool(effective)
+                    and not effective.endswith(":unknown")
+                    and bool(session.provider_sessions.get(provider))
+                    and bool(session.provider_sessions[provider].session_id)
+                )
+            )
             if changed:
                 session.clear_provider_session(provider)
                 logger.info("Codex context changed; starting fresh provider session")
             session.applied_context[provider] = choice
+            if effective:
+                session.applied_context_effective[provider] = effective
             await self._save(sessions)
             return choice, changed
 

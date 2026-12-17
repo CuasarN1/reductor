@@ -102,7 +102,9 @@ async def _prepare_context_window(
     if provider != "codex" or key.transport != "tg":
         return None, False
     window = await orch.topic_context_window(key, provider, model)
-    _choice, changed = await orch._sessions.prepare_context_choice(key, provider)
+    _choice, changed = await orch._sessions.prepare_context_choice(
+        key, provider, orch.context_signature(provider, model, window)
+    )
     return window, changed
 
 
@@ -231,6 +233,7 @@ async def _prepare_normal(  # noqa: C901, PLR0912, PLR0915
         provider_override=req_provider,
         reasoning_effort_override=reasoning_effort_override,
         context_window_override=context_window,
+        inherit_topic_context=key.transport == "tg",
         model_selection_origin=model_selection_origin,
         chat_id=key.chat_id,
         topic_id=key.topic_id,
@@ -874,7 +877,12 @@ async def named_session_flow(  # noqa: PLR0911
         selected.reasoning_effort or "",
     )
     context_window = await orch.topic_context_window(key, ns.provider, ns.model)
-    orch._named_sessions.set_context_window(key.chat_id, session_name, context_window)
+    orch._named_sessions.set_context_window(
+        key.chat_id,
+        session_name,
+        context_window,
+        orch.context_signature(ns.provider, ns.model, context_window),
+    )
     orch._named_sessions.mark_running(key.chat_id, session_name, text)
     request = AgentRequest(
         prompt=text,
@@ -882,6 +890,7 @@ async def named_session_flow(  # noqa: PLR0911
         provider_override=ns.provider,
         reasoning_effort_override=selected.reasoning_effort,
         context_window_override=context_window,
+        inherit_topic_context=key.transport == "tg",
         model_selection_origin="infrastructure",
         chat_id=key.chat_id,
         topic_id=key.topic_id,
@@ -952,7 +961,12 @@ async def named_session_streaming(  # noqa: C901, PLR0911
         selected.reasoning_effort or "",
     )
     context_window = await orch.topic_context_window(key, ns.provider, ns.model)
-    orch._named_sessions.set_context_window(key.chat_id, session_name, context_window)
+    orch._named_sessions.set_context_window(
+        key.chat_id,
+        session_name,
+        context_window,
+        orch.context_signature(ns.provider, ns.model, context_window),
+    )
     orch._named_sessions.mark_running(key.chat_id, session_name, text)
     request = AgentRequest(
         prompt=text,
@@ -960,6 +974,7 @@ async def named_session_streaming(  # noqa: C901, PLR0911
         provider_override=ns.provider,
         reasoning_effort_override=selected.reasoning_effort,
         context_window_override=context_window,
+        inherit_topic_context=key.transport == "tg",
         model_selection_origin="infrastructure",
         chat_id=key.chat_id,
         topic_id=key.topic_id,

@@ -71,6 +71,7 @@ class AgentRequest:
     provider_override: str | None = None
     reasoning_effort_override: str | None = None
     context_window_override: int | None = None
+    inherit_topic_context: bool = False
     # Defaults to the least-trusted origin: callers that pass a model/provider
     # override must opt in explicitly when the target came from policy or from
     # persisted infrastructure state rather than from the user.

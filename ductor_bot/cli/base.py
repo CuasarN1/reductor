@@ -85,6 +85,7 @@ class CLIConfig:
     instructions: str | None = None
     reasoning_effort: str = "medium"
     context_window: int | None = None
+    inherit_topic_context: bool = False
     # Process tracking (shared across providers):
     process_registry: ProcessRegistry | None = None
     chat_id: int = 0
@@ -141,9 +142,7 @@ def _docker_env_flags(
         "-e",
         "DUCTOR_INTERAGENT_HOST=host.docker.internal",
     ]
-    if config.transport == "tg" and (
-        config.process_label == "main" or config.process_label.startswith(("ns:", "task:"))
-    ):
+    if config.transport == "tg" and config.inherit_topic_context:
         env_flags += ["-e", "DUCTOR_CONTEXT_ORIGIN=topic"]
     if config.topic_id:
         env_flags += ["-e", f"DUCTOR_TOPIC_ID={config.topic_id}"]

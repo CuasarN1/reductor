@@ -10,6 +10,9 @@
 
 ### Migration
 
+- Explicit configured and session model pins never fall through to a router-selected model. Verified removal returns a clear availability error; unavailable inventory preserves the pin.
+- Context persistence now tracks effective numeric size and model identity. A changed default/maximum splits Codex provider history; legacy records without this value split safely on first resume. Task context origin is explicit rather than inferred from a process label.
+
 - New installs and configs with no `model` use `provider-default`, resolved from the current provider inventory. Existing explicit model values remain pins, including prior generated defaults: their origin cannot be determined safely, so activation must change them separately. This deployment's model switch to automatic mode is reserved for controlled activation.
 - `auto` remains Gemini's explicit CLI model alias. Use `provider-default` for automatic provider selection, including `model_policy.router.model`.
 - Existing execution sessions with available models remain pinned. Unavailable pinned resumes are rejected; ordinary turns may start a new policy-approved provider session. Hardcoded Codex fallback entries are never used for automatic selection.

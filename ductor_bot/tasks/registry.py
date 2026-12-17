@@ -129,6 +129,7 @@ class TaskRegistry:
             model_selection_origin=submit.model_selection_origin or "infrastructure",
             context_window=submit.context_window,
             inherit_context=submit.inherit_context,
+            context_signature=submit.context_signature,
         )
         self._entries[task_id] = entry
 

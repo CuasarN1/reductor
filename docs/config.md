@@ -867,8 +867,16 @@ safe context resize on resume. The menu and save response warn that previous
 conversation context will not carry over. If a stored size becomes invalid after
 a model refresh, it is reset to `auto` before the next ordinary, named, or task
 request. Other provider sessions and topic choices remain.
+The saved applied context also records the model and effective numeric window.
+A changed discovered default or maximum starts a fresh Codex provider session
+even when the symbolic choice remains `auto` or `max`. Older session records
+without an effective window are read safely and split once before resuming.
 Named sessions and task tools launched from an interactive Telegram topic
 inherit the topic choice through an explicit origin marker; infrastructure
 cron/webhook task calls do not. Resumes use the current topic choice and start a
 fresh provider session when it
 changes. Cron and webhook work does not inherit these choices.
+The origin marker is carried as a typed request field through host and Docker
+execution and persisted on background tasks; process labels never authorize
+inheritance. A nested task inherits only when its originating task entry has
+explicitly retained the interactive topic origin.

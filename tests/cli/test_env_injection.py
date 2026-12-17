@@ -83,14 +83,24 @@ def test_subprocess_env_marks_only_interactive_telegram_topic_origin(tmp_path: P
     workspace = tmp_path / "workspace"
     workspace.mkdir()
 
-    for label in ("main", "ns:build", "task:abc123"):
+    for label in ("main", "ns:build", "task:abc123", "task:cron-child"):
         env = build_subprocess_env(
-            CLIConfig(working_dir=str(workspace), process_label=label, transport="tg")
+            CLIConfig(
+                working_dir=str(workspace),
+                process_label=label,
+                transport="tg",
+                inherit_topic_context=True,
+            )
         )
         assert env is not None
         assert env["DUCTOR_CONTEXT_ORIGIN"] == "topic"
 
-    for label, transport in (("cron:daily", "tg"), ("webhook:push", "tg"), ("main", "matrix")):
+    for label, transport in (
+        ("cron:daily", "tg"),
+        ("webhook:push", "tg"),
+        ("task:cron-child", "tg"),
+        ("main", "matrix"),
+    ):
         env = build_subprocess_env(
             CLIConfig(working_dir=str(workspace), process_label=label, transport=transport)
         )

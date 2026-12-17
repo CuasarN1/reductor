@@ -236,6 +236,7 @@ async def test_directive_rejects_manual_model_selection(orch: Orchestrator) -> N
 
 
 async def test_default_model_policy_auto_selects_allowed_model(orch: Orchestrator) -> None:
+    orch._config.model = "provider-default"
     orch._config.model_policy = ModelPolicyConfig(
         enabled=True,
         default=ModelPolicyRule(allowed_models=["sonnet"]),

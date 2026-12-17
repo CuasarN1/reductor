@@ -148,6 +148,7 @@ async def test_sigkill_resets_only_affected_provider(orch: Orchestrator) -> None
     )
     codex.session_id = "codex-sid"
     await orch._sessions.update_session(codex)
+    await orch._sessions.sync_session_target(codex, provider="claude", model="opus")
 
     sigkill_resp = _mock_response(is_error=True, result="killed", returncode=-9)
     object.__setattr__(

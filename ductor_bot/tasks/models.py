@@ -43,6 +43,7 @@ class TaskSubmit:
     model_selection_origin: ModelSelectionOrigin | None = None
     context_window: int | None = None
     inherit_context: bool = False
+    context_signature: str = ""
 
 
 @dataclass(slots=True)
@@ -76,6 +77,7 @@ class TaskEntry:
     model_selection_origin: ModelSelectionOrigin = "user"
     context_window: int | None = None
     inherit_context: bool = False
+    context_signature: str = ""
 
     def to_dict(self) -> dict[str, object]:
         d: dict[str, object] = {
@@ -109,6 +111,7 @@ class TaskEntry:
             "model_selection_origin": self.model_selection_origin,
             "context_window": self.context_window,
             "inherit_context": self.inherit_context,
+            "context_signature": self.context_signature,
         }
         if self.thread_id is not None:
             d["thread_id"] = self.thread_id
@@ -149,6 +152,7 @@ class TaskEntry:
             model_selection_origin=cast("ModelSelectionOrigin", origin),
             context_window=d.get("context_window"),
             inherit_context=bool(d.get("inherit_context", False)),
+            context_signature=str(d.get("context_signature", "")),
         )
 
 

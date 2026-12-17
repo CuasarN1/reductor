@@ -412,12 +412,19 @@ class TaskHub:
                 thinking=selected.reasoning_effort or "",
             )
             entry.thinking = selected.reasoning_effort or ""
-            fresh_context = entry.context_window != submit.context_window
+            fresh_context = entry.context_window != submit.context_window or (
+                bool(submit.context_signature)
+                and entry.context_signature != submit.context_signature
+            )
             if fresh_context:
                 self._registry.update_status(
-                    task_id, entry.status, context_window=submit.context_window
+                    task_id,
+                    entry.status,
+                    context_window=submit.context_window,
+                    context_signature=submit.context_signature,
                 )
                 entry.context_window = submit.context_window
+                entry.context_signature = submit.context_signature
             return self.resume(
                 task_id, follow_up, parent_agent=parent_agent, fresh_context=fresh_context
             )
@@ -629,6 +636,7 @@ class TaskHub:
                 provider_override=entry.provider or None,
                 reasoning_effort_override=thinking or None,
                 context_window_override=entry.context_window,
+                inherit_topic_context=entry.inherit_context,
                 model_selection_origin=(
                     "infrastructure" if resume_session is not None else entry.model_selection_origin
                 ),

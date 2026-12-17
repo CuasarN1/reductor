@@ -17,7 +17,12 @@ def test_docker_wrap_without_container() -> None:
 
 def test_docker_wrap_with_container() -> None:
     cmd = ["claude", "-p", "hello"]
-    cfg = CLIConfig(docker_container="my-sandbox", chat_id=42, working_dir="/workspace")
+    cfg = CLIConfig(
+        docker_container="my-sandbox",
+        chat_id=42,
+        working_dir="/workspace",
+        inherit_topic_context=True,
+    )
     result_cmd, cwd = docker_wrap(cmd, cfg)
     assert result_cmd == [
         "docker",
@@ -50,7 +55,12 @@ def test_docker_wrap_with_container() -> None:
 
 def test_docker_wrap_interactive() -> None:
     cmd = ["gemini", "--output-format", "json"]
-    cfg = CLIConfig(docker_container="my-sandbox", chat_id=42, working_dir="/workspace")
+    cfg = CLIConfig(
+        docker_container="my-sandbox",
+        chat_id=42,
+        working_dir="/workspace",
+        inherit_topic_context=True,
+    )
     result_cmd, cwd = docker_wrap(cmd, cfg, interactive=True)
     assert result_cmd == [
         "docker",
