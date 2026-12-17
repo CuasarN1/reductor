@@ -550,7 +550,7 @@ class Orchestrator:
         )
         return selected or fallback
 
-    async def resolve_policy_execution_target(  # noqa: C901, PLR0913
+    async def resolve_policy_execution_target(  # noqa: C901, PLR0912, PLR0913
         self,
         key: SessionKey,
         prompt: str,
@@ -658,6 +658,17 @@ class Orchestrator:
                     provider=selected.provider,
                     reasoning_effort=allowed_efforts[0],
                 )
+
+        if (
+            session_target is not None
+            and self._providers.available_models()
+            and not (
+                self._providers.is_available_model(session_target.provider, session_target.model)
+            )
+        ):
+            raise ValueError(
+                f"Pinned model {session_target.model} is no longer available; start a new session"
+            )
 
         denial = request_policy_denial(
             self._config,

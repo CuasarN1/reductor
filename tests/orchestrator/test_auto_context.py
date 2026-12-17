@@ -195,3 +195,18 @@ def test_router_does_not_call_hardcoded_fallback_inventory() -> None:
     cache = CodexModelCache("now", list(_FALLBACK_CODEX_MODELS))
     assert cache.is_hardcoded_fallback
     assert provider(cache).resolve_router_target("codex", [], "auto", "low") is None
+
+
+async def test_missing_pinned_resume_is_rejected(orch: object) -> None:
+    from ductor_bot.model_policy import SelectedModelTarget
+    from ductor_bot.orchestrator.core import Orchestrator
+
+    assert isinstance(orch, Orchestrator)
+    orch._providers._available_providers = frozenset({"codex"})
+    orch._providers._codex_cache_fn = lambda: CodexModelCache("now", [model("gpt-new")])
+    with pytest.raises(ValueError, match="no longer available"):
+        await orch.resolve_policy_execution_target(
+            SessionKey.telegram(111, 1, 111),
+            "continue",
+            session_target=SelectedModelTarget("gpt-gone", "codex"),
+        )
