@@ -1101,7 +1101,6 @@ async def heartbeat_flow(
     hb_cfg = orch._config.heartbeat
     effective_prompt = prompt or hb_cfg.prompt
     effective_ack = ack_token or hb_cfg.ack_token
-    req_model, req_provider = orch.resolve_runtime_target(orch._config.model)
     memory_scope = memory_scope_for_key(orch.paths, orch._config, key)
     effective_prompt = apply_memory_scope_to_prompt(effective_prompt, memory_scope)
 
@@ -1114,16 +1113,6 @@ async def heartbeat_flow(
 
     set_log_context(session_id=session.session_id)
 
-    if session.provider != req_provider:
-        logger.debug(
-            "Heartbeat skipped: provider mismatch session_provider=%s current=%s",
-            session.provider,
-            req_provider,
-        )
-        return None
-
-    await orch._sessions.sync_session_target(session, model=req_model)
-
     idle_seconds = (datetime.now(UTC) - datetime.fromisoformat(session.last_active)).total_seconds()
     cooldown_seconds = hb_cfg.cooldown_minutes * 60
     if idle_seconds < cooldown_seconds:
@@ -1134,16 +1123,20 @@ async def heartbeat_flow(
         )
         return None
 
+    current = await orch.resolve_silent_session(key, session)
+    if current is None:
+        return None
+
     request = AgentRequest(
         prompt=effective_prompt,
-        model_override=req_model,
-        provider_override=req_provider,
+        model_override=current.model,
+        provider_override=current.provider,
         model_selection_origin="infrastructure",
         chat_id=key.chat_id,
         topic_id=key.topic_id,
         user_id=key.user_id,
         transport=key.transport,
-        resume_session=session.session_id,
+        resume_session=current.session_id,
         timeout_seconds=resolve_timeout(orch._config, "normal"),
         timeout_controller=_make_timeout_controller(orch, "normal"),
     )
@@ -1158,6 +1151,6 @@ async def heartbeat_flow(
         logger.info("Heartbeat OK (suppressed)")
         return None
 
-    await _update_session(orch, session, response)
+    await _update_session(orch, current, response)
     logger.info("Heartbeat alert chars=%d", len(alert_text))
     return alert_text

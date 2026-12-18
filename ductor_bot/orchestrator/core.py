@@ -226,6 +226,7 @@ class Orchestrator:
                 self._cli_service,
                 config.memory_compaction,
                 paths,
+                session_resolver=self.resolve_silent_session,
             )
             if config.memory_flush.enabled
             else None
@@ -301,6 +302,45 @@ class Orchestrator:
         """Inject the task hub (called by supervisor or startup wiring)."""
         self._task_hub = hub
         hub.start_maintenance()
+
+    async def resolve_silent_session(
+        self, key: SessionKey, snapshot: SessionData
+    ) -> SessionData | None:
+        """Return an unchanged, policy-approved active target for silent work."""
+        current = await self._sessions.get_active(key)
+        if (
+            current is None
+            or not current.session_id
+            or current.session_id != snapshot.session_id
+            or current.provider != snapshot.provider
+            or current.model != snapshot.model
+        ):
+            logger.info("Silent turn skipped: session target changed chat=%s", key.chat_id)
+            return None
+        if self._providers.has_verified_inventory(
+            current.provider
+        ) and not self._providers.is_available_model(current.provider, current.model):
+            logger.warning(
+                "Silent turn skipped: pinned model unavailable provider=%s model=%s",
+                current.provider,
+                current.model,
+            )
+            return None
+        denial = request_policy_denial(
+            self._config,
+            subject_id_for_key(key),
+            current.model,
+            provider=current.provider,
+            reasoning_effort=self._config.reasoning_effort,
+        )
+        if denial:
+            logger.warning(
+                "Silent turn skipped: model policy denied provider=%s model=%s",
+                current.provider,
+                current.model,
+            )
+            return None
+        return current
 
     async def topic_context_window(self, key: SessionKey, provider: str, model: str) -> int | None:
         """Resolve a validated topic choice for a new Codex request."""

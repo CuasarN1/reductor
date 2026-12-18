@@ -17,6 +17,7 @@
 - `auto` remains Gemini's explicit CLI model alias. Use `provider-default` for automatic provider selection, including `model_policy.router.model`.
 - Session model origin is now persisted. Manual `/model` choices, explicit configured pins, and legacy concrete session values remain pinned before the first turn and across restarts. A verified missing manual pin reports an availability message without erasing history; only automatic sessions may move to a new policy-approved model. `/model provider-default` explicitly restores automatic mode. Hardcoded Codex fallback entries are never used for automatic selection.
 - Idle, message-limit, daily, and recovery resets now retain the persisted model origin when retaining the same selected model, even if the CLI returns no new session ID.
+- Heartbeat and silent memory flush/compaction now use the active session's provider/model and skip verified missing or policy-denied targets without rewriting session state. Cooldown and other no-op checks remain read-only.
 - `/context` warns before and after a choice that the next message starts a new Codex conversation without previous provider context. Stale choices reconcile to `auto`; old cache and session JSON remains readable.
 
 

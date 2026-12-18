@@ -846,6 +846,9 @@ another `/model` choice. If discovery is unavailable, the pin is attempted.
 Idle, message-count, daily, and error recovery resets clear the required CLI
 history but retain the model origin when keeping the same target. A response
 without a CLI session ID does not return a manual pin to automatic mode.
+Heartbeat and silent memory maintenance resume the active provider/model only.
+They skip verified missing or policy-denied targets without changing the saved
+session, and a heartbeat blocked by cooldown does not write session data.
 Only an automatic session may start a new provider session with a policy-approved
 model after its previous model disappears. Existing explicit configuration values
 and Gemini's `auto` alias retain their explicit meaning.

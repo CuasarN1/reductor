@@ -22,6 +22,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from typing import TYPE_CHECKING
 
@@ -47,7 +48,7 @@ logger = logging.getLogger(__name__)
 class MemoryFlusher:
     """Tracks pre-compaction boundary events and runs silent flush + compact turns."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         config: MemoryFlushConfig,
         cli_service: CLIService,
@@ -55,12 +56,15 @@ class MemoryFlusher:
         paths: DuctorPaths,
         *,
         lock_pool: LockPool | None = None,
+        session_resolver: Callable[[SessionKey, SessionData], Awaitable[SessionData | None]]
+        | None = None,
     ) -> None:
         self._config = config
         self._cli = cli_service
         self._compaction = compaction_config
         self._paths = paths
         self._lock_pool = lock_pool
+        self._session_resolver = session_resolver
         self._boundary_seen: set[SessionKey] = set()
         self._last_flushed: dict[SessionKey, float] = {}
 
@@ -77,6 +81,11 @@ class MemoryFlusher:
         if self._lock_pool is None:
             return contextlib.nullcontext()
         return self._lock_pool.get(key.lock_key)
+
+    async def _current_session(self, key: SessionKey, snapshot: SessionData) -> SessionData | None:
+        if self._session_resolver is None:
+            return snapshot
+        return await self._session_resolver(key, snapshot)
 
     def mark_boundary(self, key: SessionKey) -> None:
         """Record that a CompactBoundaryEvent was seen for this session."""
@@ -128,17 +137,23 @@ class MemoryFlusher:
             self._boundary_seen.discard(key)
             return
 
-        request = AgentRequest(
-            prompt=apply_memory_scope_to_prompt(self._config.flush_prompt, memory_path),
-            chat_id=key.chat_id,
-            topic_id=key.topic_id,
-            transport=key.transport,
-            resume_session=session_id,
-            process_label="memory_flush",
-        )
-        logger.info("Memory flush firing chat=%d session=%s", key.chat_id, session_id[:8])
         try:
             async with self._session_lock(key):
+                current = await self._current_session(key, session)
+                if current is None:
+                    return
+                request = AgentRequest(
+                    prompt=apply_memory_scope_to_prompt(self._config.flush_prompt, memory_path),
+                    model_override=current.model,
+                    provider_override=current.provider,
+                    model_selection_origin="infrastructure",
+                    chat_id=key.chat_id,
+                    topic_id=key.topic_id,
+                    transport=key.transport,
+                    resume_session=current.session_id,
+                    process_label="memory_flush",
+                )
+                logger.info("Memory flush firing chat=%d session=%s", key.chat_id, session_id[:8])
                 await self._cli.execute(request)
         except (CLIError, RuntimeError, OSError) as exc:
             logger.warning("Memory flush failed chat=%d: %s", key.chat_id, exc)
@@ -163,21 +178,27 @@ class MemoryFlusher:
             return
 
         prompt = apply_memory_scope_to_prompt(self._render_compact_prompt(), memory_path)
-        request = AgentRequest(
-            prompt=prompt,
-            chat_id=key.chat_id,
-            topic_id=key.topic_id,
-            transport=key.transport,
-            resume_session=session_id,
-            process_label="memory_compact",
-        )
-        logger.info(
-            "Memory compaction firing chat=%d session=%s",
-            key.chat_id,
-            session_id[:8],
-        )
         try:
             async with self._session_lock(key):
+                current = await self._current_session(key, session)
+                if current is None:
+                    return
+                request = AgentRequest(
+                    prompt=prompt,
+                    model_override=current.model,
+                    provider_override=current.provider,
+                    model_selection_origin="infrastructure",
+                    chat_id=key.chat_id,
+                    topic_id=key.topic_id,
+                    transport=key.transport,
+                    resume_session=current.session_id,
+                    process_label="memory_compact",
+                )
+                logger.info(
+                    "Memory compaction firing chat=%d session=%s",
+                    key.chat_id,
+                    session_id[:8],
+                )
                 await self._cli.execute(request)
         except (CLIError, RuntimeError, OSError) as exc:
             logger.warning("Memory compaction failed chat=%d: %s", key.chat_id, exc)

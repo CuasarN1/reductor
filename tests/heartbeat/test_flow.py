@@ -59,6 +59,128 @@ async def test_heartbeat_ok_returns_none(
         assert result is None
 
 
+@pytest.mark.parametrize("eligible", [False, True])
+@pytest.mark.parametrize("new_id", [None, "heartbeat-id"])
+async def test_manual_pin_heartbeat_never_retargets_or_mutates_on_skip(
+    orch: Orchestrator, eligible: bool, new_id: str | None
+) -> None:
+    from dataclasses import asdict
+
+    from ductor_bot.cli.codex_cache import CodexModelCache
+    from ductor_bot.cli.codex_discovery import CodexModelInfo
+
+    def item(name: str, default: bool = False) -> CodexModelInfo:
+        return CodexModelInfo(name, name, "", ("low",), "low", default)
+
+    orch._config.provider = "codex"
+    orch._config.model = "provider-default"
+    orch._providers._available_providers = frozenset({"codex"})
+    cache = CodexModelCache("live", [item("gpt-manual"), item("gpt-new", True)])
+    orch._providers._codex_cache_fn = lambda: cache
+    key = SessionKey.telegram(1, 7, 1)
+    session, _ = await orch._sessions.resolve_session(
+        key, provider="codex", model="gpt-manual", model_origin="manual"
+    )
+    session.session_id = "manual-history"
+    session.last_active = (
+        datetime.now(UTC) - timedelta(minutes=10) if eligible else datetime.now(UTC)
+    ).isoformat()
+    await orch._sessions._save({key.storage_key: session})
+    from ductor_bot.session.manager import SessionManager
+
+    orch._sessions = SessionManager(orch._sessions._path, orch._config)
+    orch._config.provider = "claude"  # Config reload cannot retarget an active manual session.
+    before = asdict(await orch._sessions.get_active(key))
+    execute = AsyncMock(return_value=_mock_response(result="HEARTBEAT_OK", session_id=new_id))
+    object.__setattr__(orch._cli_service, "execute", execute)
+    assert await heartbeat_flow(orch, key) is None
+    after = await orch._sessions.get_active(key)
+    assert after is not None
+    assert asdict(after) == before
+    if eligible:
+        request = execute.call_args[0][0]
+        assert (request.provider_override, request.model_override) == ("codex", "gpt-manual")
+        assert request.resume_session == "manual-history"
+    else:
+        execute.assert_not_called()
+
+
+async def test_heartbeat_skips_missing_pin_without_erasing_history(orch: Orchestrator) -> None:
+    from ductor_bot.cli.codex_cache import CodexModelCache
+    from ductor_bot.cli.codex_discovery import CodexModelInfo
+
+    orch._config.provider = "codex"
+    orch._config.model = "provider-default"
+    orch._providers._available_providers = frozenset({"codex"})
+    new = CodexModelInfo("gpt-new", "new", "", ("low",), "low", True)
+    orch._providers._codex_cache_fn = lambda: CodexModelCache("live", [new])
+    key = SessionKey.telegram(1, 7, 1)
+    session, _ = await orch._sessions.resolve_session(
+        key, provider="codex", model="gpt-manual", model_origin="manual"
+    )
+    session.session_id = "manual-history"
+    session.last_active = (datetime.now(UTC) - timedelta(minutes=10)).isoformat()
+    await orch._sessions._save({key.storage_key: session})
+    execute = AsyncMock(return_value=_mock_response(result="HEARTBEAT_OK"))
+    object.__setattr__(orch._cli_service, "execute", execute)
+    assert await heartbeat_flow(orch, key) is None
+    execute.assert_not_called()
+    saved = await orch._sessions.get_active(key)
+    assert saved is not None
+    assert (saved.provider, saved.model, saved.model_origin, saved.session_id) == (
+        "codex",
+        "gpt-manual",
+        "manual",
+        "manual-history",
+    )
+    orch._providers._codex_cache_fn = lambda: None
+    assert await heartbeat_flow(orch, key) is None
+    assert execute.call_count == 1
+    orch._providers._codex_cache_fn = lambda: CodexModelCache(
+        "again", [CodexModelInfo("gpt-manual", "manual", "", ("low",), "low", False), new]
+    )
+    assert await heartbeat_flow(orch, key) is None
+    assert execute.call_count == 2
+    assert execute.call_args[0][0].model_override == "gpt-manual"
+    from ductor_bot.config import ModelPolicyConfig, ModelPolicyRule
+
+    orch._config.model_policy = ModelPolicyConfig(
+        enabled=True, default=ModelPolicyRule(allowed_models=["gpt-new"])
+    )
+    orch._config.allowed_user_ids = [999]
+    assert await heartbeat_flow(orch, key) is None
+    assert execute.call_count == 2
+
+
+@pytest.mark.parametrize("new_id", [None, "heartbeat-new-id"])
+async def test_manual_pin_heartbeat_alert_updates_only_its_history(
+    orch: Orchestrator, new_id: str | None
+) -> None:
+    from ductor_bot.cli.codex_cache import CodexModelCache
+    from ductor_bot.cli.codex_discovery import CodexModelInfo
+
+    orch._config.provider = "codex"
+    orch._config.model = "provider-default"
+    orch._providers._available_providers = frozenset({"codex"})
+    manual = CodexModelInfo("gpt-manual", "manual", "", ("low",), "low", False)
+    new = CodexModelInfo("gpt-new", "new", "", ("low",), "low", True)
+    orch._providers._codex_cache_fn = lambda: CodexModelCache("live", [manual, new])
+    key = SessionKey.telegram(1, 7, 1)
+    session, _ = await orch._sessions.resolve_session(
+        key, provider="codex", model="gpt-manual", model_origin="manual"
+    )
+    session.session_id = "manual-history"
+    session.last_active = (datetime.now(UTC) - timedelta(minutes=10)).isoformat()
+    await orch._sessions._save({key.storage_key: session})
+    execute = AsyncMock(return_value=_mock_response(result="Alert", session_id=new_id))
+    object.__setattr__(orch._cli_service, "execute", execute)
+    assert await heartbeat_flow(orch, key) == "Alert"
+    saved = await orch._sessions.get_active(key)
+    assert saved is not None
+    assert (saved.provider, saved.model, saved.model_origin) == ("codex", "gpt-manual", "manual")
+    assert saved.session_id == (new_id or "manual-history")
+
+
 async def test_heartbeat_alert_returns_text(
     orch: Orchestrator, monkeypatch: pytest.MonkeyPatch
 ) -> None:
