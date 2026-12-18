@@ -313,7 +313,7 @@ class SessionManager:
         session.topic_name = self._topic_name_resolver(session.chat_id, session.topic_id)
         return True
 
-    async def resolve_session(
+    async def resolve_session(  # noqa: C901
         self,
         key: SessionKey,
         *,
@@ -360,6 +360,16 @@ class SessionManager:
         if key.topic_id is not None and self._topic_name_resolver is not None:
             topic_name = self._topic_name_resolver(key.chat_id, key.topic_id)
 
+        # Lifecycle expiry clears provider history, not the user's model choice.
+        # Reuse a pin only when the selected target is exactly the same.
+        origin = model_origin or _configured_origin(self._config)
+        if (
+            model_origin is None
+            and existing is not None
+            and existing.provider == prov
+            and existing.model == model_name
+        ):
+            origin = existing.model_origin
         new = SessionData(
             chat_id=key.chat_id,
             transport=key.transport,
@@ -367,7 +377,7 @@ class SessionManager:
             topic_name=topic_name,
             provider=prov,
             model=model_name,
-            model_origin=model_origin or _configured_origin(self._config),
+            model_origin=origin,
             provider_sessions={},
             context_choices=existing.context_choices if existing else {},
             applied_context=existing.applied_context if existing else {},
@@ -460,13 +470,17 @@ class SessionManager:
         sessions = await self._load()
         prov = provider or self._config.provider
         model_name = model or self._config.model
+        existing = sessions.get(key.storage_key)
+        origin = _configured_origin(self._config)
+        if existing and existing.provider == prov and existing.model == model_name:
+            origin = existing.model_origin
         new = SessionData(
             chat_id=key.chat_id,
             transport=key.transport,
             topic_id=key.topic_id,
             provider=prov,
             model=model_name,
-            model_origin=_configured_origin(self._config),
+            model_origin=origin,
             provider_sessions={},
             context_choices=sessions[key.storage_key].context_choices
             if key.storage_key in sessions

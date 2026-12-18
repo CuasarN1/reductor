@@ -504,8 +504,21 @@ async def _recover_session(
     When callbacks are set in *ctx.cbs*, the retry uses streaming execution.
     """
     logger.warning("recovery.%s chat=%s action=retry", ctx.reason, key.chat_id)
-    model_name = ctx.model_override or orch._config.model
-    provider_name = orch.models.provider_for(model_name)
+    active = await orch._sessions.get_active(key)
+    if (
+        active is not None
+        and active.model_origin in {"manual", "configured", "policy", "infrastructure", "legacy"}
+        and orch._providers.has_verified_inventory(active.provider)
+        and not orch._providers.is_available_model(active.provider, active.model)
+    ):
+        raise PinnedModelUnavailableError(t("model.pinned_unavailable", model=active.model))
+    if ctx.model_override is not None:
+        model_name = ctx.model_override
+        provider_name = orch.models.provider_for(model_name)
+    elif active is not None:
+        model_name, provider_name = active.model, active.provider
+    else:
+        model_name, provider_name = orch.resolve_runtime_target(orch._config.model)
     await orch._process_registry.kill_by_chat_topic(key.chat_id, key.topic_id)
     orch._process_registry.clear_topic_abort(key.chat_id, key.topic_id)
     await orch._sessions.reset_provider_session(key, provider=provider_name, model=model_name)
@@ -679,7 +692,9 @@ async def normal(  # noqa: C901, PLR0911
         )
         if session_recovered:
             result.text = f"{_session_recovered_msg()}\n\n{result.text}"
-        return result
+        return result  # noqa: TRY300
+    except PinnedModelUnavailableError as exc:
+        return OrchestratorResult(text=str(exc))
     finally:
         orch._inflight_tracker.complete(key.chat_id)
 
@@ -769,6 +784,8 @@ async def normal_streaming(  # noqa: C901, PLR0911
         return _finish_normal(
             response, session, orch._config.session_age_warning_hours, model_name=req_model
         )
+    except PinnedModelUnavailableError as exc:
+        return OrchestratorResult(text=str(exc))
     finally:
         orch._inflight_tracker.complete(key.chat_id)
 

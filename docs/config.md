@@ -843,6 +843,9 @@ automatic, manual, configured, policy/infrastructure, or conservative legacy.
 Legacy concrete session models without origin remain pinned. If a verified
 inventory removes a manual pin, the bot keeps the session/history and asks for
 another `/model` choice. If discovery is unavailable, the pin is attempted.
+Idle, message-count, daily, and error recovery resets clear the required CLI
+history but retain the model origin when keeping the same target. A response
+without a CLI session ID does not return a manual pin to automatic mode.
 Only an automatic session may start a new provider session with a policy-approved
 model after its previous model disappears. Existing explicit configuration values
 and Gemini's `auto` alias retain their explicit meaning.

@@ -890,3 +890,193 @@ def test_legacy_semantic_selector_migrates_to_automatic() -> None:
 
     session = SessionData(chat_id=1, provider="codex", model="provider-default")
     assert session.model_origin == "automatic"
+
+
+@pytest.mark.parametrize("expiry", ["idle", "messages", "daily"])
+@pytest.mark.parametrize("new_id", [None, "fresh-cli-id"])
+async def test_manual_origin_survives_lifecycle_expiry_and_next_turn(
+    orch: object, expiry: str, new_id: str | None
+) -> None:
+    from datetime import UTC, datetime, timedelta
+    from unittest.mock import AsyncMock, MagicMock
+
+    from ductor_bot.cli.types import AgentResponse
+    from ductor_bot.orchestrator.core import Orchestrator
+    from ductor_bot.orchestrator.flows import normal
+
+    assert isinstance(orch, Orchestrator)
+    orch._config.provider = "codex"
+    orch._config.model = "provider-default"
+    orch._config.idle_timeout_minutes = 0
+    key = SessionKey.telegram(111, 7, 111)
+    observer = MagicMock()
+    observer.get_cache.return_value = CodexModelCache(
+        "live", [model("gpt-manual"), model("gpt-new", default=True)]
+    )
+    orch._observers.codex_cache_obs = observer
+    orch._providers._available_providers = frozenset({"codex"})
+    orch._providers._codex_cache_fn = observer.get_cache
+    session, _ = await orch._sessions.resolve_session(
+        key, provider="codex", model="gpt-manual", model_origin="manual"
+    )
+    session.session_id = "stale-cli-id"
+    if expiry == "idle":
+        orch._config.idle_timeout_minutes = 1
+        session.last_active = (datetime.now(UTC) - timedelta(minutes=3)).isoformat()
+    elif expiry == "messages":
+        orch._config.max_session_messages = 1
+        session.message_count = 1
+    else:
+        orch._config.daily_reset_enabled = True
+        orch._config.daily_reset_hour = 0
+        orch._config.user_timezone = "UTC"
+        session.last_active = (datetime.now(UTC) - timedelta(days=2)).isoformat()
+    await orch._sessions._save({key.storage_key: session})
+    execute = AsyncMock(
+        side_effect=[
+            AgentResponse(result="ok", session_id=new_id),
+            AgentResponse(result="ok again", session_id=new_id),
+        ]
+    )
+    object.__setattr__(orch._cli_service, "execute", execute)
+    await normal(orch, key, "first")
+    after_first = await orch._sessions.get_active(key)
+    assert after_first is not None
+    assert after_first.model_origin == "manual"
+    assert after_first.model == "gpt-manual"
+    assert execute.call_args_list[0][0][0].resume_session is None
+    await normal(orch, key, "second")
+    assert execute.call_args_list[1][0][0].model_override == "gpt-manual"
+    assert (await orch._sessions.get_active(key)).model_origin == "manual"
+    observer.get_cache.return_value = CodexModelCache("new", [model("gpt-new", default=True)])
+    unavailable = await normal(orch, key, "third")
+    assert "gpt-manual" in unavailable.text
+    assert execute.call_count == 2
+    observer.get_cache.return_value = CodexModelCache(
+        "again", [model("gpt-manual"), model("gpt-new", default=True)]
+    )
+    from ductor_bot.orchestrator.flows import _prepare_normal
+
+    retry, _ = await _prepare_normal(orch, key, "fourth")
+    assert retry.model_override == "gpt-manual"
+
+
+@pytest.mark.parametrize(
+    "origin", ["manual", "configured", "policy", "infrastructure", "legacy", "automatic"]
+)
+async def test_same_target_recreation_preserves_every_origin(tmp_path: Path, origin: str) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    config = AgentConfig(provider="codex", model="provider-default", idle_timeout_minutes=1)
+    manager = SessionManager(tmp_path / "sessions.json", config)
+    key = SessionKey.telegram(111, 7, 111)
+    session, _ = await manager.resolve_session(
+        key, provider="codex", model="gpt-manual", model_origin=origin
+    )
+    session.session_id = "old"
+    session.last_active = (datetime.now(UTC) - timedelta(minutes=3)).isoformat()
+    await manager._save({key.storage_key: session})
+    restarted = SessionManager(tmp_path / "sessions.json", config)
+    fresh, created = await restarted.resolve_session(key, provider="codex", model="gpt-manual")
+    assert created
+    assert fresh.model_origin == origin
+    assert fresh.session_id == ""
+    fresh.session_id = "new-id"
+    await restarted._save({key.storage_key: fresh})
+    forced = await restarted.reset_session(key, provider="codex", model="gpt-manual")
+    assert forced.model_origin == origin
+    assert forced.session_id == ""
+    forced.session_id = "other-id"
+    await restarted._save({key.storage_key: forced})
+    provider_reset = await restarted.reset_provider_session(key, "codex", "gpt-manual")
+    assert provider_reset.model_origin == origin
+    assert provider_reset.session_id == ""
+
+
+@pytest.mark.parametrize("recover", [False, True])
+async def test_manual_origin_survives_error_and_recovery(orch: object, recover: bool) -> None:
+    from unittest.mock import AsyncMock, MagicMock
+
+    from ductor_bot.cli.types import AgentResponse
+    from ductor_bot.orchestrator.core import Orchestrator
+    from ductor_bot.orchestrator.flows import normal
+
+    assert isinstance(orch, Orchestrator)
+    orch._config.provider = "codex"
+    orch._config.model = "provider-default"
+    key = SessionKey.telegram(111, 7, 111)
+    observer = MagicMock()
+    observer.get_cache.return_value = CodexModelCache(
+        "live", [model("gpt-manual"), model("gpt-new", default=True)]
+    )
+    orch._observers.codex_cache_obs = observer
+    orch._providers._available_providers = frozenset({"codex"})
+    orch._providers._codex_cache_fn = observer.get_cache
+    session, _ = await orch._sessions.resolve_session(
+        key, provider="codex", model="gpt-manual", model_origin="manual"
+    )
+    session.session_id = "old-cli-id"
+    await orch._sessions.update_session(session)
+    first_error = AgentResponse(
+        result="killed" if recover else "ordinary error",
+        is_error=True,
+        returncode=-9 if recover else 1,
+    )
+    execute = AsyncMock(side_effect=[first_error, AgentResponse(result="retry success")])
+    object.__setattr__(orch._cli_service, "execute", execute)
+    await normal(orch, key, "first")
+    saved = await orch._sessions.get_active(key)
+    assert saved is not None
+    assert saved.model_origin == "manual"
+    assert saved.model == "gpt-manual"
+    if recover:
+        assert execute.call_count == 2
+        assert execute.call_args_list[1][0][0].model_override == "gpt-manual"
+        assert execute.call_args_list[1][0][0].resume_session is None
+    else:
+        assert execute.call_count == 1
+        await normal(orch, key, "second")
+        assert execute.call_args_list[1][0][0].model_override == "gpt-manual"
+
+
+async def test_manual_pin_disappearing_during_recovery_preserves_history(orch: object) -> None:
+    from unittest.mock import AsyncMock, MagicMock
+
+    from ductor_bot.cli.types import AgentResponse
+    from ductor_bot.orchestrator.core import Orchestrator
+    from ductor_bot.orchestrator.flows import normal
+
+    assert isinstance(orch, Orchestrator)
+    orch._config.provider = "codex"
+    orch._config.model = "provider-default"
+    key = SessionKey.telegram(111, 7, 111)
+    observer = MagicMock()
+    observer.get_cache.return_value = CodexModelCache(
+        "live", [model("gpt-manual"), model("gpt-new", default=True)]
+    )
+    orch._observers.codex_cache_obs = observer
+    orch._providers._available_providers = frozenset({"codex"})
+    orch._providers._codex_cache_fn = observer.get_cache
+    session, _ = await orch._sessions.resolve_session(
+        key, provider="codex", model="gpt-manual", model_origin="manual"
+    )
+    session.session_id = "keep-this-id"
+    session.message_count = 1
+    session.applied_context["codex"] = "auto"
+    session.applied_context_effective["codex"] = "gpt-manual:200000"
+    await orch._sessions._save({key.storage_key: session})
+
+    async def disappear(_request: object) -> AgentResponse:
+        observer.get_cache.return_value = CodexModelCache("new", [model("gpt-new", default=True)])
+        return AgentResponse(result="killed", is_error=True, returncode=-9)
+
+    execute = AsyncMock(side_effect=disappear)
+    object.__setattr__(orch._cli_service, "execute", execute)
+    result = await normal(orch, key, "continue")
+    assert "gpt-manual" in result.text
+    assert "/model" in result.text
+    assert execute.call_count == 1
+    saved = await orch._sessions.get_active(key)
+    assert saved is not None
+    assert saved.session_id == "keep-this-id"
+    assert saved.model_origin == "manual"
