@@ -310,9 +310,9 @@ class TaskHub:
             memory = path.read_text(encoding="utf-8")
         except (OSError, UnicodeError) as exc:
             raise ValueError(t("model.checkpoint")) from exc
-        progress = ("\n" + memory).rpartition("\n## Progress\n")[2]
+        _, heading, progress = ("\n" + memory).rpartition("\n## Progress\n")
         progress = progress.replace("_Update this section as you work._", "").strip()
-        if not progress:
+        if not heading or not progress:
             raise ValueError(t("model.checkpoint"))
         return progress
 
@@ -470,6 +470,7 @@ class TaskHub:
                 or entry.context_window != submit.context_window
                 or (
                     bool(submit.context_signature)
+                    and not submit.context_signature.endswith(":unknown")
                     and entry.context_signature != submit.context_signature
                 )
             )
@@ -689,7 +690,17 @@ class TaskHub:
             saved = bool(entry.provider and entry.model and entry.model != AUTO_MODEL_SELECTOR)
             handler = self._route_handlers.get(entry.parent_agent)
             inflight = self._in_flight.get(entry.task_id)
-            routed = bool(inflight and inflight.routed) or original is not entry
+            if request.resume_session and (
+                request.resume_session != entry.session_id
+                or original.provider != entry.provider
+                or original.model != entry.model
+                or original.context_window != entry.context_window
+                or original.context_signature != entry.context_signature
+            ):
+                raise ValueError(t("model.checkpoint"))
+            routed = bool(inflight and inflight.routed) or (
+                original is not entry and not original.model
+            )
             if saved and (routed or handler is None):
                 return replace(
                     request,
@@ -732,7 +743,10 @@ class TaskHub:
                 saved
                 and selected.model == entry.model
                 and entry.context_window == submit.context_window
-                and entry.context_signature == submit.context_signature
+                and (
+                    entry.context_signature == submit.context_signature
+                    or submit.context_signature.endswith(":unknown")
+                )
             )
             prompt = request.prompt
             if request.resume_session and not compatible:
@@ -745,7 +759,9 @@ class TaskHub:
                 thinking=selected.reasoning_effort or "",
                 model_selection_origin=origin,
                 context_window=submit.context_window,
-                context_signature=submit.context_signature,
+                context_signature=entry.context_signature
+                if compatible
+                else submit.context_signature,
                 inherit_context=entry.inherit_context,
                 session_id=(request.resume_session or "") if compatible else "",
                 status="running",
@@ -777,6 +793,7 @@ class TaskHub:
 
         t0 = time.monotonic()
         final_delivery_started = False
+        binding = True
         try:
             timeout = self._config.timeout_seconds
 
@@ -800,6 +817,7 @@ class TaskHub:
             )
 
             request = await self._bind_task_target(entry, request)
+            binding = False
             entry = self._registry.get(entry.task_id) or entry
             inflight = self._in_flight.get(entry.task_id)
             if inflight is not None:
@@ -825,7 +843,7 @@ class TaskHub:
             )
 
             result_text = response.result or ""
-            session_id = response.session_id or ""
+            session_id = entry.session_id if response.is_error else (response.session_id or "")
 
             # Append TASKMEMORY.md content so the parent gets the full picture.
             # Also include it on cancelled tasks (MED #1): partial work a
@@ -904,7 +922,11 @@ class TaskHub:
         except Exception as exc:
             logger.warning("Task failed id=%s error_type=%s", entry.task_id, type(exc).__name__)
             elapsed = time.monotonic() - t0
-            error_msg = str(exc) if isinstance(exc, ValueError) else "Internal error (check logs)"
+            error_msg = (
+                str(exc)
+                if binding and isinstance(exc, ValueError)
+                else "Internal error (check logs)"
+            )
             self._registry.update_status(
                 entry.task_id,
                 "failed",

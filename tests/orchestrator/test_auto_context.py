@@ -573,7 +573,7 @@ async def test_stale_context_reconciles_on_task_resume_route(orch: object) -> No
     assert (await orch._sessions.get_active(key)).context_choices["111"] == "auto"
 
 
-def test_explicit_config_pin_is_not_replaced_when_unavailable(orch: object) -> None:
+def test_explicit_config_pin_uses_verified_replacement(orch: object) -> None:
     from ductor_bot.orchestrator.core import Orchestrator
 
     assert isinstance(orch, Orchestrator)
@@ -583,7 +583,9 @@ def test_explicit_config_pin_is_not_replaced_when_unavailable(orch: object) -> N
     orch._providers._codex_cache_fn = lambda: CodexModelCache(
         datetime.now(UTC).isoformat(), [model("gpt-new")]
     )
-    assert orch.automatic_default_target(SessionKey.telegram(111, 1, 111)) is None
+    selected = orch.automatic_default_target(SessionKey.telegram(111, 1, 111))
+    assert selected is not None
+    assert (selected.model, selected.preferred_model) == ("gpt-new", "gpt-pinned")
 
 
 async def test_infrastructure_task_does_not_inherit_topic_context(orch: object) -> None:

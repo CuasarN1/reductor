@@ -195,6 +195,8 @@ class ProviderManager:
 
     def is_known_model(self, candidate: str) -> bool:
         """Return True if *candidate* is a recognized model ID for any provider."""
+        if candidate == self._config.model and candidate != AUTO_MODEL_SELECTOR:
+            return True
         if candidate in self._known_model_ids:
             return True
         codex = self._codex_cache_fn() if self._codex_cache_fn else None
@@ -261,6 +263,11 @@ class ProviderManager:
 
         provider = target.provider
         preferred = target.preferred_model or target.model
+        if (
+            self.models.provider_for(preferred) != provider
+            or self.models.provider_for(target.model) != provider
+        ):
+            raise ValueError(t("model.pinned_unavailable", model=preferred))
         if not is_model_allowed(self._config, user_id, preferred, provider=provider):
             raise ValueError(model_denied_text(preferred))
         if not self.has_verified_inventory(provider):
@@ -287,7 +294,12 @@ class ProviderManager:
                 if not allowed:
                     continue
                 desired = target.reasoning_effort or self._config.reasoning_effort
-                effort = desired if desired in allowed else allowed[0]
+                metadata = self.codex_cache
+                info = metadata.get_model(model) if metadata else None
+                default = (
+                    info.default_effort if info and info.default_effort in allowed else allowed[0]
+                )
+                effort = desired if desired in allowed else default
             if model != preferred:
                 self._report_replacement("execution", provider, preferred, model)
             return SelectedModelTarget(
@@ -394,7 +406,7 @@ class ProviderManager:
             legacy_pin != AUTO_MODEL_SELECTOR
             and legacy_pin not in by_id
             and not self.has_verified_inventory(provider)
-            and not candidates
+            and not any(candidate in by_id for candidate in candidates)
         ):
             return None
         preferred.extend(self.preferred_models(provider))

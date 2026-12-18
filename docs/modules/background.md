@@ -58,5 +58,6 @@ Common statuses:
 
 - in-memory running task map is not persisted
 - named-session metadata persistence lives in `session/named.py` (`named_sessions.json`)
-- startup recovery may resume eligible named sessions that were persisted as `running` when Telegram is the primary transport
-- Matrix-primary startup currently does not run the same recovery pipeline
+- Telegram and Matrix notify once for interrupted named sessions on startup.
+  Before sending the next step to `@name`, verify previous work and external
+  effects. Startup never resubmits the previous prompt or a preview.

@@ -89,10 +89,10 @@ matrix_update = "**Update beschikbaar:** `{version}`\nGebruik `/upgrade` om te u
 matrix_upgraded_restarting = "Upgrade van {old} naar {new}. Herstarten..."
 
 [recovery]
-named_header = "**Auto-Recovery**"
-named_body = "Achtergrondsessie **{session}** wordt hervat\n`{preview}`"
-interrupted_header = "**Onderbroken taak**"
-interrupted_body = "Een taak werd onderbroken tijdens de herstart.\n`{preview}`\nStuur opnieuw om verder te gaan."
+named_header = "**Sessie onderbroken**"
+named_body = "Controleer welke acties al zijn uitgevoerd voordat je doorgaat. Stuur de volgende veilige stap naar `@{session}`."
+interrupted_header = "**Sessie onderbroken**"
+interrupted_body = "Controleer welke acties al zijn uitgevoerd voordat je doorgaat."
 
 # -- Geheugen ----------------------------------------------------------------------
 

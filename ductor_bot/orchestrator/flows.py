@@ -100,7 +100,7 @@ async def _prepare_context_window(
     orch: Orchestrator, key: SessionKey, provider: str, model: str
 ) -> tuple[int | None, bool]:
     """Snapshot a Telegram topic choice and validate against current Codex metadata."""
-    if provider != "codex" or key.transport != "tg":
+    if provider != "codex":
         return None, False
     window = await orch.topic_context_window(key, provider, model)
     _choice, changed = await orch._sessions.prepare_context_choice(
@@ -155,6 +155,8 @@ async def _prepare_normal(  # noqa: C901, PLR0912
     persisted_origin: str | None = None
     if model_override is not None:
         persisted_origin = "manual"
+    elif session_target is not None and active:
+        persisted_origin = active.model_origin
     elif active is None or (active.model_origin == "automatic" and not has_execution_history):
         if orch._config.model != AUTO_MODEL_SELECTOR:
             persisted_origin = "configured"
@@ -169,13 +171,6 @@ async def _prepare_normal(  # noqa: C901, PLR0912
         model=req_model,
         preferred_model=selected.preferred_model,
         model_origin=persisted_origin,
-    )
-    req_model = session.model
-    req_provider = session.provider
-    await orch._sessions.sync_session_target(
-        session,
-        provider=req_provider,
-        model=req_model,
     )
     context_window, context_changed = await _prepare_context_window(
         orch, key, req_provider, req_model

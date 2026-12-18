@@ -304,3 +304,124 @@ async def test_inline_and_ambiguous_cli_failure_never_replay(retired: Orchestrat
     assert request.model_override == NEW
     assert f"@{OLD}" not in request.prompt
     assert (await retired._sessions.get_active(KEY)).preferred_model == OLD
+
+
+async def test_unverified_oneshot_keeps_pin_without_retiring_it(retired: Orchestrator) -> None:
+    retired._observers.codex_cache_obs.get_cache.return_value = None
+    target = await retired.route_task_overrides(KEY, "check", TaskOverrides())
+    assert target.bind is not None
+    assert target.bind().model == OLD
+    retired.config.model = "provider-default"
+    with pytest.raises(ValueError, match="/model"):
+        await retired.route_task_overrides(KEY, "check", TaskOverrides())
+
+
+async def test_manual_pin_recovers_and_returns_without_global_edits(retired: Orchestrator) -> None:
+    retired.config.model = "provider-default"
+    result = await retired.handle_message(KEY, f"/model {OLD}")
+    assert NEW in result.text
+    retired._cli_service.execute = AsyncMock(return_value=AgentResponse("ok", session_id="new-sid"))
+    assert (await normal(retired, KEY, "work")).text == "ok"
+    saved = await retired._sessions.get_active(KEY)
+    assert (saved.model, saved.preferred_model, saved.model_origin) == (NEW, OLD, "manual")
+    retired._observers.codex_cache_obs.get_cache.return_value = _inventory(
+        _model(OLD), _model(NEW, default=True)
+    )
+    await normal(retired, KEY, "continue")
+    request = retired._cli_service.execute.call_args.args[0]
+    assert request.model_override == OLD
+    assert request.resume_session is None
+    assert retired.config.model == "provider-default"
+    assert (await retired._sessions.get_active(KEY)).previous_binding["session_id"] == "new-sid"
+
+
+@pytest.mark.parametrize("code", [-9, 1, 429])
+async def test_webhook_wake_does_not_replay_ambiguous_failures(
+    retired: Orchestrator, code: int
+) -> None:
+    retired._observers.codex_cache_obs.get_cache.return_value = _inventory(
+        _model(OLD), _model(NEW, default=True)
+    )
+    retired._cli_service.execute = AsyncMock(
+        return_value=AgentResponse(
+            "Invalid session, model unavailable, auth failure or rate limit",
+            is_error=True,
+            returncode=code,
+        )
+    )
+    await retired.handle_message(KEY, "wake", allow_recovery=False)
+    retired._cli_service.execute.assert_awaited_once()
+    assert retired._cli_service.execute.call_args.args[0].model_override == OLD
+    assert (await retired._sessions.get_active(KEY)).model == OLD
+
+
+async def test_retirement_during_classification_rechecks_inventory(retired: Orchestrator) -> None:
+    retired.config.model_policy.router.enabled = True
+    retired.config.model_policy.router.model = "gpt-gone"
+    retired._observers.codex_cache_obs.get_cache.return_value = _inventory(
+        _model(OLD), _model(NEW, default=True)
+    )
+
+    async def classify(*_args, **kwargs):
+        assert kwargs["router_target"].model == NEW
+        retired._observers.codex_cache_obs.get_cache.return_value = _inventory(_model(NEW))
+        return SelectedModelTarget(OLD, "codex", "high")
+
+    with patch("ductor_bot.orchestrator.core.classify_model_target", side_effect=classify) as run:
+        selected = await retired.resolve_policy_execution_target(
+            KEY, "classify", model_override=OLD
+        )
+    run.assert_awaited_once()
+    assert selected == SelectedModelTarget(NEW, "codex", "high", OLD)
+
+
+@pytest.mark.parametrize("transport", ["tg", "matrix"])
+async def test_restart_notifies_once_without_resubmitting_prompt(
+    retired: Orchestrator, transport: str
+) -> None:
+    from ductor_bot.messenger.matrix.startup import _handle_recovery as matrix_recovery
+    from ductor_bot.messenger.telegram.startup import _handle_recovery as telegram_recovery
+
+    path = retired.paths.named_sessions_path
+    ns = retired.named_sessions.create(
+        KEY.chat_id, "codex", OLD, "private-input", transport=transport
+    )
+    retired.named_sessions.update_after_response(KEY.chat_id, ns.name, "sid", status="running")
+    retired._named_sessions = NamedSessionRegistry(path)
+    retired.submit_named_followup_bg = AsyncMock()
+    bot = MagicMock(
+        _orch=retired, _orchestrator=retired, config=retired.config, _config=retired.config
+    )
+    bot.notification_service.notify = AsyncMock()
+    if transport == "tg":
+        await telegram_recovery(bot, {})
+    else:
+        await matrix_recovery(bot)
+    retired.submit_named_followup_bg.assert_not_awaited()
+    bot.notification_service.notify.assert_awaited_once()
+    note = bot.notification_service.notify.call_args.args[1]
+    assert ns.name in note
+    assert "private-input" not in note
+    registry = NamedSessionRegistry(path)
+    assert not registry.pop_recovered_running()
+    assert registry.get(KEY.chat_id, ns.name).session_id == "sid"
+
+
+async def test_failed_named_binding_does_not_launch_or_forget_identity(
+    retired: Orchestrator,
+) -> None:
+    ns = retired.named_sessions.create(KEY.chat_id, "codex", OLD, "input", user_id=KEY.user_id)
+    retired.named_sessions.update_after_response(KEY.chat_id, ns.name, "prior")
+    retired._cli_service.execute = AsyncMock()
+    with (
+        patch("ductor_bot.session.named.atomic_json_save", side_effect=OSError("write failed")),
+        pytest.raises(OSError, match="write failed"),
+    ):
+        await retired.bind_named_followup(KEY, ns, "continue")
+    retired._cli_service.execute.assert_not_awaited()
+    for registry in [
+        retired.named_sessions,
+        NamedSessionRegistry(retired.paths.named_sessions_path),
+    ]:
+        stored = registry.get(KEY.chat_id, ns.name)
+        assert (stored.model, stored.session_id) == (OLD, "prior")

@@ -629,14 +629,14 @@ Rules:
   follow-up candidates are pinned to its provider/model (the router may still tune
   Codex reasoning effort), so context is not fragmented and persistent `/model`
   changes remain in effect. The classification session ID is never saved or reused.
-- Task and named-session resumes keep the persisted provider/model because provider
-  session IDs are not portable. The router may re-select only a supported, allowed
-  Codex reasoning effort; if routing fails, the persisted effort is retained.
-- A cron/webhook entry with `provider` or `model` keeps that provider/model pinned.
-  Its explicitly configured `reasoning_effort` is also preserved; when Codex effort
-  is omitted, the router may tune effort without changing the pinned model. An entry
-  with no provider/model is fully routed on each fresh one-shot run. Both forms still
-  pass the effective allowlists; infrastructure pins never bypass policy.
+- Task and named-session resumes keep an available saved model. A verified
+  retirement starts a fresh CLI conversation under the same provider. Task
+  continuation requires a usable checkpoint if the previous identity cannot
+  be resumed safely.
+- Cron and webhook task entries inherit the configured model when no override
+  is supplied. The entry and global preferences both use the same retirement
+  checks. The router may tune an unspecified effort. Each run checks the
+  effective model and effort against current policy after dependency waits.
 - The router receives only authenticated providers and locally known/discovered models.
   Non-admin candidates are additionally limited by their effective `allowed_models`
   and `allowed_reasoning_efforts`; admins receive the unrestricted available pool.
@@ -682,9 +682,9 @@ Behavior:
 
 - loaded at orchestrator startup (`CodexCacheObserver.start()`),
 - startup load is forced refresh (`force_refresh=True`),
-- checked hourly in background,
-- `load_or_refresh()` uses cache if `<24h` old, otherwise re-discovers via Codex app server,
-- consumed by `/model` wizard, `resolve_cli_config()` for cron/webhook validation, and `/diagnose` output.
+- refreshed hourly through the Codex app server,
+- used by the selector, execution resolver, stateless router and diagnostics.
+  A cache read from disk cannot establish that a model disappeared.
 
 ## Gemini Model Cache
 
@@ -693,7 +693,7 @@ Path: `~/.ductor/config/gemini_models.json`.
 Behavior:
 
 - loaded at orchestrator startup (`GeminiCacheObserver.start()`),
-- startup load uses cached data when fresh and refreshes only when stale/missing,
+- startup requests a fresh inventory,
 - refreshed hourly in background,
 - refresh callback updates runtime Gemini model registry (`set_gemini_models(...)`) used by directives and model selector.
 
@@ -704,7 +704,7 @@ Path: `~/.ductor/config/antigravity_models.json`.
 Behavior:
 
 - loaded at orchestrator startup (`AntigravityCacheObserver.start()`),
-- startup load uses cached data when fresh and refreshes only when stale/missing,
+- startup requests a fresh inventory,
 - refreshed hourly in background,
 - refresh callback updates runtime Antigravity model registry (`set_antigravity_models(...)`) used by directives and API provider metadata.
 - the Telegram `/model` selector intentionally offers only `antigravity-default`
@@ -827,35 +827,45 @@ Notes:
 
 For non-token field updates on a running agent, use `/agent_restart <name>` (or restart the bot) to apply them immediately.
 
-### v0.20.0 model and context migration
+### Model retirement and session continuity
 
-`model: "provider-default"` is the built-in and new-install default. It selects
-the authenticated provider's discovered default for each new execution session.
-An explicit model in an existing config remains a pin, even if it matches an old
-generated default: its origin cannot be established safely. No existing explicit
-value is rewritten. This deployment must be switched to `provider-default`
-separately during controlled activation. Gemini's explicit model alias `auto`
-remains valid; it is distinct from the semantic `provider-default` selector.
-An explicit pin is never silently replaced. Session JSON stores model origin:
-automatic, manual, configured, policy/infrastructure, or conservative legacy.
-`/model <name>` pins the selected model even before its first turn;
-`/model provider-default` explicitly returns that session to automatic mode.
-Legacy concrete session models without origin remain pinned. If a verified
-inventory removes a manual pin, the bot keeps the session/history and asks for
-another `/model` choice. If discovery is unavailable, the pin is attempted.
-Idle, message-count, daily, and error recovery resets clear the required CLI
-history but retain the model origin when keeping the same target. A response
-without a CLI session ID does not return a manual pin to automatic mode.
-Heartbeat and silent memory maintenance resume the active provider/model only.
-They skip verified missing or policy-denied targets without changing the saved
-session, and a heartbeat blocked by cooldown does not write session data.
-Only an automatic session may start a new provider session with a policy-approved
-model after its previous model disappears. Existing explicit configuration values
-and Gemini's `auto` alias retain their explicit meaning.
-Selection logs record the chosen provider/model and router fallback.
+`provider-default` selects a provider default for new execution sessions.
+Gemini's `auto` remains a distinct CLI alias. A configured ID, manual choice,
+saved session or legacy concrete model stays preferred while available.
+`/model provider-default` explicitly returns a session to automatic selection.
 
-The stateless router resolves its model independently for each classification:
-`router.candidates` in order, then an explicit legacy `router.model` pin, then
+Only a recent, complete discovery for an authenticated provider can establish
+absence. Codex uses the app server model list. Gemini uses the CLI's exported
+valid model set. The Claude aliases and Antigravity settings provide no complete
+inventory, so these providers cannot establish retirement. A failed refresh,
+a disk cache, CLI error text, authorization failure or quota error cannot
+trigger a replacement. An existing concrete binding can still be attempted
+during a discovery outage. Automatic Codex selection requires a live inventory.
+
+The resolver checks the original preference against the current user's policy.
+For a missing preference it keeps a compatible existing substitute, then tries
+the provider default, recommended models and remaining IDs in stable order.
+The replacement must be allowed and support an allowed reasoning effort where
+required. Pinned requests stay on the original provider because the execution
+contracts carry provider-specific permissions, tools and context. If no target
+qualifies, the request stops with guidance and keeps the previous state.
+Preferences, job definitions and policy lists remain unchanged.
+
+Session files retain the preferred ID while a substitute is bound. The binding
+and invalidation of an incompatible CLI session ID are saved together. A fresh
+conversation can use its existing scoped memory. CLI history remains on disk.
+A returning preferred ID also starts a fresh conversation when changing models.
+A replacement produces a log notice, deduplicated across repeated runs. Chat
+also reports the transition. A CLI failure never triggers a model-switch retry.
+
+Heartbeat and file-based memory compaction can run on a verified substitute
+without changing the active conversation. A flush that needs the old conversation
+waits for compatible history. Interrupted background sessions require a new
+follow-up after the operator verifies prior effects. Task continuation without
+a compatible session requires recorded progress in the task's `TASKMEMORY.md`.
+
+The stateless router resolves its model independently for each classification.
+It checks `router.candidates` in order, then an explicit legacy `router.model` pin, then
 the provider's discovered default, then a deterministic available model. Set
 `router.model` to `"provider-default"` to remove the legacy pin. If no router
 inventory is available, deterministic policy-checked execution selection

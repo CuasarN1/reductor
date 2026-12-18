@@ -9,7 +9,6 @@ the Telegram startup for parity.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 from typing import TYPE_CHECKING
 
@@ -142,13 +141,4 @@ async def _handle_recovery(bot: MatrixBot) -> None:
     for action in planner.plan():
         note = recovery_notification_text(action.kind, action.prompt_preview, action.session_name)
         await bot.notification_service.notify(action.chat_id, note)
-        if action.kind == "named_session" and action.session_name:
-            with contextlib.suppress(Exception):
-                await orch.submit_named_followup_bg(
-                    action.chat_id,
-                    action.session_name,
-                    action.prompt_preview,
-                    message_id=0,
-                    thread_id=None,
-                )
     orch.inflight_tracker.clear()

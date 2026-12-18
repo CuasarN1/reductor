@@ -88,10 +88,10 @@ matrix_update = "**Pembaruan tersedia:** `{version}`\nGunakan `/upgrade` untuk m
 matrix_upgraded_restarting = "Diperbarui {old} → {new}. Memulai ulang..."
 
 [recovery]
-named_header = "**Pemulihan Otomatis**"
-named_body = "Melanjutkan sesi latar **{session}**\n`{preview}`"
-interrupted_header = "**Tugas Terputus**"
-interrupted_body = "Sebuah tugas terputus saat restart.\n`{preview}`\nSilakan kirim ulang untuk melanjutkan."
+named_header = "**Sesi terputus**"
+named_body = "Periksa tindakan yang sudah dijalankan sebelum melanjutkan. Kirim langkah aman berikutnya ke `@{session}`."
+interrupted_header = "**Sesi terputus**"
+interrupted_body = "Periksa tindakan yang sudah dijalankan sebelum melanjutkan."
 
 # -- Memory --------------------------------------------------------------------
 

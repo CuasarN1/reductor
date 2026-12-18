@@ -89,10 +89,10 @@ matrix_update = "**Atualização disponível:** `{version}`\nUse `/upgrade` para
 matrix_upgraded_restarting = "Atualizado de {old} para {new}. Reiniciando..."
 
 [recovery]
-named_header = "**Auto-Recovery**"
-named_body = "Retomando sessão em segundo plano **{session}**\n`{preview}`"
-interrupted_header = "**Tarefa Interrompida**"
-interrupted_body = "Uma tarefa foi interrompida durante a reinicialização.\n`{preview}`\nPor favor, reenvie para continuar."
+named_header = "**Sessão interrompida**"
+named_body = "Verifique as ações já realizadas antes de continuar. Envie o próximo passo seguro para `@{session}`."
+interrupted_header = "**Sessão interrompida**"
+interrupted_body = "Verifique as ações já realizadas antes de continuar."
 
 # -- Memória -------------------------------------------------------------------
 

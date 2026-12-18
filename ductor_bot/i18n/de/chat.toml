@@ -89,10 +89,10 @@ matrix_update = "**Update verfügbar:** `{version}`\nMit `/upgrade` aktualisiere
 matrix_upgraded_restarting = "Upgrade von {old} auf {new}. Neustart..."
 
 [recovery]
-named_header = "**Auto-Recovery**"
-named_body = "Hintergrund-Session **{session}** wird fortgesetzt\n`{preview}`"
-interrupted_header = "**Unterbrochene Aufgabe**"
-interrupted_body = "Eine Aufgabe wurde beim Neustart unterbrochen.\n`{preview}`\nBitte nochmal senden."
+named_header = "**Sitzung unterbrochen**"
+named_body = "Prüfe vor dem Fortsetzen, was bereits ausgeführt wurde. Sende den nächsten sicheren Schritt an `@{session}`."
+interrupted_header = "**Sitzung unterbrochen**"
+interrupted_body = "Prüfe vor dem Fortsetzen, was bereits ausgeführt wurde."
 
 # -- Speicher ------------------------------------------------------------------
 

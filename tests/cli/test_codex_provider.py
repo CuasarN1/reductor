@@ -1252,16 +1252,16 @@ class TestStreamStateLastErrorMessage:
 
 
 class TestLogCmd:
-    def test_short_values_not_truncated(self, caplog: pytest.LogCaptureFixture) -> None:
+    def test_short_values_omitted(self, caplog: pytest.LogCaptureFixture) -> None:
         with caplog.at_level(logging.INFO, logger="ductor_bot.cli.codex_provider"):
             _log_cmd(["codex", "exec", "--json", "short prompt"])
-        assert "short prompt" in caplog.text
+        assert "short prompt" not in caplog.text
 
-    def test_long_values_truncated(self, caplog: pytest.LogCaptureFixture) -> None:
+    def test_long_values_omitted(self, caplog: pytest.LogCaptureFixture) -> None:
         long_val = "x" * 100
         with caplog.at_level(logging.INFO, logger="ductor_bot.cli.codex_provider"):
             _log_cmd(["codex", "exec", long_val])
-        assert "..." in caplog.text
+        assert long_val[:20] not in caplog.text
 
     def test_streaming_prefix(self, caplog: pytest.LogCaptureFixture) -> None:
         with caplog.at_level(logging.INFO, logger="ductor_bot.cli.codex_provider"):
@@ -1525,3 +1525,10 @@ class TestStreamingNonTextEventsNotAccumulated:
         assert result_events[0].result == "Result only"
         # No tool text leaked into accumulated result
         assert "command_execution" not in result_events[0].result
+
+
+def test_resume_carries_the_bound_effort(monkeypatch: pytest.MonkeyPatch) -> None:
+    cli = _make_cli(monkeypatch, reasoning_effort="low")
+    cmd = cli._build_command("continue", resume_session="session")
+    assert cmd.count("model_reasoning_effort=low") == 1
+    assert cmd[-3:] == ["--", "session", "-"]

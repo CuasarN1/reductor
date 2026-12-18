@@ -36,9 +36,8 @@ class RecoveryPlanner:
     - Skip ``is_recovery=True`` entries (prevents infinite loops)
     - Skip entries older than ``max_age_seconds``
     - Skip inter-agent sessions (``ia-`` prefix)
-    - Skip named sessions without a session_id (never started)
     - Skip named sessions that are not in "idle" status
-    - Use ``--resume`` via session_id when available
+    - Notify only. A preview or CLI ID cannot establish which side effects ran.
     """
 
     def __init__(
@@ -88,8 +87,6 @@ class RecoveryPlanner:
                 continue
             if ns.status != "idle":
                 continue
-            if not ns.session_id:
-                continue
             actions.append(
                 RecoveryAction(
                     chat_id=ns.chat_id,
@@ -97,7 +94,7 @@ class RecoveryPlanner:
                     provider=ns.provider,
                     model=ns.model,
                     session_id=ns.session_id,
-                    prompt_preview=ns.last_prompt or ns.prompt_preview,
+                    prompt_preview="",
                     session_name=ns.name,
                 )
             )

@@ -165,16 +165,16 @@ def recovery_notification_text(
     prompt_preview: str,
     session_name: str = "",
 ) -> str:
-    """Notification that interrupted work is being recovered."""
-    preview = prompt_preview[:80] + ("…" if len(prompt_preview) > 80 else "")
+    """Give safe follow-up instructions without exposing message previews."""
+    del prompt_preview
     if kind == "named_session":
         return fmt(
             t("recovery.named_header"),
             SEP,
-            t("recovery.named_body", session=session_name, preview=preview),
+            t("recovery.named_body", session=session_name),
         )
     return fmt(
         t("recovery.interrupted_header"),
         SEP,
-        t("recovery.interrupted_body", preview=preview),
+        t("recovery.interrupted_body"),
     )

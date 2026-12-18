@@ -57,12 +57,12 @@ class TestRecoveryNotification:
     def test_foreground_recovery(self) -> None:
         text = recovery_notification_text("foreground", "fix the auth bug")
         assert "Interrupted" in text
-        assert "fix the auth bug" in text
+        assert "fix the auth bug" not in text
 
     def test_named_session_recovery(self) -> None:
         text = recovery_notification_text("named_session", "deploy", "redowl")
         assert "redowl" in text
-        assert "deploy" in text
+        assert "deploy" not in text
 
 
 class TestStartupInfo:

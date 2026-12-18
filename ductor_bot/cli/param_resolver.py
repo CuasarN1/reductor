@@ -170,6 +170,20 @@ def resolve_cli_config(  # noqa: C901
                 )
                 raise DuctorError(msg)
 
+    return assemble_execution_config(
+        base_config, provider, model, reasoning_effort, overrides.cli_parameters
+    )
+
+
+def assemble_execution_config(
+    base_config: AgentConfig,
+    provider: str,
+    model: str,
+    reasoning_effort: str,
+    extra_parameters: list[str],
+) -> TaskExecutionConfig:
+    """Merge flags for a validated target without reinterpreting a stale inventory."""
+    _validate_task_provider(provider)
     # 5. Merge CLI parameters: base per-provider bucket first, task overrides second.
     #    argparse-style resolution — last flag wins at the CLI level.
     #    `base_config.cli_parameters` is a CLIParametersConfig BaseModel with
@@ -177,7 +191,7 @@ def resolve_cli_config(  # noqa: C901
     #    getattr+None fallback keeps this forward-compatible if a new provider is
     #    added without a matching bucket.
     base_params = getattr(base_config.cli_parameters, provider, None) or []
-    cli_parameters = [*base_params, *overrides.cli_parameters]
+    cli_parameters = [*base_params, *extra_parameters]
 
     # 6. Return immutable config
     return TaskExecutionConfig(

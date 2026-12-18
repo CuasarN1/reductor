@@ -172,6 +172,16 @@ async def test_normal_model_override(orch: Orchestrator) -> None:
 async def test_normal_policy_denial_uses_selected_reasoning_effort(
     orch: Orchestrator,
 ) -> None:
+    from datetime import UTC, datetime
+
+    from ductor_bot.cli.codex_cache import CodexModelCache
+    from ductor_bot.cli.codex_discovery import CodexModelInfo
+
+    orch._providers._available_providers = frozenset({"codex"})
+    orch._providers._codex_cache_fn = lambda: CodexModelCache(
+        datetime.now(UTC).isoformat(),
+        [CodexModelInfo("gpt-5.4-mini", "mini", "", ("medium", "high"), "medium", True)],
+    )
     orch._config.model = "provider-default"
     orch._config.reasoning_effort = "xhigh"
     orch._config.model_policy = ModelPolicyConfig(

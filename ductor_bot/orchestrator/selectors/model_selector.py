@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -376,6 +377,8 @@ async def switch_model(  # noqa: C901, PLR0911, PLR0912, PLR0915
     if not can_switch_models(orch._config, user_id):
         return model_switch_denied_text()
 
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_./:+-]*(?:\[1m\])?", model_id):
+        return t("model.unknown_action")
     automatic = model_id == AUTO_MODEL_SELECTOR
     new_provider = orch._config.provider if automatic else orch.models.provider_for(model_id)
     effective_model = model_id

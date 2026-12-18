@@ -616,12 +616,15 @@ async def test_retired_new_task_binds_before_launch(
     await hub.shutdown()
 
 
+@pytest.mark.parametrize("missing_heading", [True, False])
 async def test_retired_task_missing_checkpoint_preserves_state(
-    workspace: tuple[DuctorPaths, AgentConfig], tmp_path: Path
+    workspace: tuple[DuctorPaths, AgentConfig], tmp_path: Path, missing_heading: bool
 ) -> None:
     _orch, hub, registry, cli = _setup(workspace, tmp_path, _cache("gpt-next"))
     entry = registry.create(_submit(), "codex", "gpt-old")
     registry.update_status(entry.task_id, "failed", session_id="previous", num_turns=3)
+    if missing_heading:
+        registry.taskmemory_path(entry.task_id).write_text("## Task Description\nwork")
     before = entry.to_dict()
     with pytest.raises(ValueError, match="TASKMEMORY"):
         await hub.resume_routed(entry.task_id, "retry")

@@ -56,16 +56,16 @@ class TestStartupNotificationText:
 class TestRecoveryNotificationText:
     def test_foreground(self) -> None:
         result = recovery_notification_text("foreground", "fix the login bug")
-        assert "fix the login bug" in result
+        assert "fix the login bug" not in result
         assert "Interrupted" in result
 
     def test_named_session(self) -> None:
         result = recovery_notification_text("named_session", "deploy stuff", "boldowl")
         assert "boldowl" in result
-        assert "deploy stuff" in result
+        assert "deploy stuff" not in result
 
-    def test_long_preview_truncated(self) -> None:
+    def test_long_preview_omitted(self) -> None:
         long_prompt = "x" * 200
         result = recovery_notification_text("foreground", long_prompt)
-        assert "…" in result
-        assert len(long_prompt) > 80  # confirm original was long
+        assert "xxxxx" not in result
+        assert "Verify" in result

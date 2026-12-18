@@ -692,7 +692,6 @@ def _extract_codex_error_detail(raw: str) -> str:
 
 
 def _log_cmd(cmd: list[str], *, streaming: bool = False) -> None:
-    """Log the CLI command with truncated long values."""
-    safe_cmd = [(c[:80] + "...") if len(c) > 80 else c for c in cmd]
+    """CLI arguments may contain instructions, tokens and session IDs."""
     prefix = "Codex stream cmd" if streaming else "Codex cmd"
-    logger.info("%s: %s", prefix, " ".join(safe_cmd))
+    logger.info("%s argc=%d", prefix, len(cmd))

@@ -378,7 +378,7 @@ class SessionManager:
                     changed = True
                 if self._apply_topic_name(existing):
                     changed = True
-                if changed:
+                if changed or await asyncio.to_thread(self._raw_entry_missing_model, skey):
                     await self._save(sessions)
                 return existing, not bool(existing.session_id)
 
@@ -405,6 +405,15 @@ class SessionManager:
                 model=model_name,
                 preferred_model=preferred_model,
                 model_origin=origin,
+                previous_binding=(
+                    {
+                        "provider": existing.provider,
+                        "model": existing.model,
+                        "session_id": existing.session_id,
+                    }
+                    if existing and existing.session_id
+                    else (existing.previous_binding if existing else {})
+                ),
                 provider_sessions={},
                 context_choices=existing.context_choices if existing else {},
                 applied_context=existing.applied_context if existing else {},

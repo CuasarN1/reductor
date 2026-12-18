@@ -148,7 +148,7 @@ class TestRecoveryPlannerNamedSessions:
         planner = RecoveryPlanner(inflight=tracker, named_sessions=[ns], max_age_seconds=9999)
         assert planner.plan() == []
 
-    def test_skips_sessions_without_session_id(self, tmp_path: Path) -> None:
+    def test_notifies_even_without_session_id(self, tmp_path: Path) -> None:
         """Sessions that never got a CLI session_id can't be resumed."""
         from ductor_bot.session.named import NamedSession
 
@@ -164,7 +164,9 @@ class TestRecoveryPlannerNamedSessions:
         )
         tracker = InflightTracker(tmp_path / "inflight.json")
         planner = RecoveryPlanner(inflight=tracker, named_sessions=[ns], max_age_seconds=9999)
-        assert planner.plan() == []
+        [notification] = planner.plan()
+        assert notification.session_name == "boldowl"
+        assert not notification.prompt_preview
 
 
 class TestRecoveryPlannerMixed:

@@ -384,7 +384,15 @@ class Orchestrator:
         if choice == "auto":
             return None
         cache = self._providers.codex_cache
-        model_info = cache.get_model(model) if cache else None
+        model_info = cache.get_model(model) if cache and cache.verified else None
+        if model_info is None or model_info.context_window is None:
+            # Missing discovery metadata cannot invalidate a user's choice.
+            if session and session.applied_context.get(provider) == choice:
+                previous = session.applied_context_effective.get(provider, "")
+                previous_model, _, value = previous.rpartition(":")
+                if previous_model == model and value.isdecimal() and int(value) >= 8192:
+                    return int(value)
+            raise ValueError(t("context.unavailable"))
         try:
             return resolve_context_window(choice, model_info)
         except ValueError:
@@ -403,7 +411,7 @@ class Orchestrator:
         if provider != "codex":
             return ""
         cache = self._providers.codex_cache
-        info = cache.get_model(model) if cache else None
+        info = cache.get_model(model) if cache and cache.verified else None
         effective = window if window is not None else (info.context_window if info else None)
         return f"{model}:{effective if effective is not None else 'unknown'}"
 
@@ -437,9 +445,9 @@ class Orchestrator:
             submit.context_window = await self.topic_context_window(
                 key, selected.provider, selected.model
             )
-            submit.context_signature = self.context_signature(
-                selected.provider, selected.model, submit.context_window
-            )
+        submit.context_signature = self.context_signature(
+            selected.provider, selected.model, submit.context_window
+        )
         return selected
 
     async def route_task_overrides(
@@ -452,7 +460,7 @@ class Orchestrator:
         from ductor_bot.cli.param_resolver import (
             TaskExecutionConfig,
             TaskOverrides,
-            resolve_cli_config,
+            assemble_execution_config,
         )
 
         selected = await self.resolve_policy_execution_target(
@@ -477,15 +485,14 @@ class Orchestrator:
             )
             if denial:
                 raise ValueError(denial)
-            return resolve_cli_config(
+            return assemble_execution_config(
                 self._config,
-                self._providers.codex_cache,
-                task_overrides=TaskOverrides(
-                    current.provider,
-                    current.model,
-                    current.reasoning_effort,
-                    overrides.cli_parameters,
-                ),
+                current.provider,
+                current.model,
+                (current.reasoning_effort or self._config.reasoning_effort)
+                if current.provider == "codex"
+                else "",
+                overrides.cli_parameters,
             )
 
         return TaskOverrides(
@@ -543,13 +550,16 @@ class Orchestrator:
         configured = self._config.model
         available = self._providers.available_models()
         by_model = {(item.provider, item.model): item for item in available}
-        if configured == AUTO_MODEL_SELECTOR:
-            preferred = [
-                *((provider, name) for name in self._providers.preferred_models(provider)),
-                *sorted(by_model, key=lambda pair: (pair[0] != provider, pair)),
-            ]
-        else:
-            preferred = [(self.models.provider_for(configured), configured)]
+        if configured != AUTO_MODEL_SELECTOR:
+            pin = SelectedModelTarget(configured, self.models.provider_for(configured))
+            try:
+                return self._providers.resolve_preference(pin, user_id)
+            except ValueError:
+                return None
+        preferred = [
+            *((provider, name) for name in self._providers.preferred_models(provider)),
+            *sorted(pair for pair in by_model if pair[0] == provider),
+        ]
         for pair in preferred:
             item = by_model.get(pair)
             if item is None or not is_model_allowed(
@@ -614,14 +624,13 @@ class Orchestrator:
                 ),
                 provider_for=self.models.provider_for,
             )
-        if fallback is None or (
-            self._providers.available_models()
-            and not self._providers.is_available_model(fallback.provider, fallback.model)
+        if fallback is None or not self._providers.is_available_model(
+            fallback.provider, fallback.model
         ):
             fallback = self.automatic_default_target(key)
         router = self._config.model_policy.router
         if not router.enabled:
-            return fallback
+            return self._providers.resolve_preference(fallback, user_id) if fallback else None
 
         candidates: list[RouterCandidate] = []
         for available in self._providers.available_models():
@@ -911,9 +920,11 @@ class Orchestrator:
         # reinterpret arbitrary mentions or prompt text as retirement signals.
         if dispatch.text.lstrip().startswith("@"):
             active = await self._sessions.get_active(dispatch.key)
-            known_ids = known_ids | {self._config.model}
+            known_ids = known_ids | ({self._config.model} - {AUTO_MODEL_SELECTOR})
             if active:
-                known_ids = known_ids | {active.model, active.preferred_model}
+                known_ids = known_ids | (
+                    {active.model, active.preferred_model} - {"", AUTO_MODEL_SELECTOR}
+                )
         directives = parse_directives(dispatch.text, known_ids)
 
         # Check if a leading @directive matches a named session
@@ -1168,6 +1179,11 @@ class Orchestrator:
         if not request.provider_override and not request.model_override:
             model_selection_origin = "policy"
 
+        context_window = await self.topic_context_window(
+            SessionKey.telegram(chat_id, request.thread_id, request.user_id),
+            selected.provider,
+            selected.model,
+        )
         ns = self._named_sessions.create(
             chat_id,
             selected.provider,
@@ -1176,11 +1192,6 @@ class Orchestrator:
             reasoning_effort=selected.reasoning_effort or "",
             preferred_model=selected.preferred_model,
             user_id=request.user_id,
-        )
-        context_window = await self.topic_context_window(
-            SessionKey.telegram(chat_id, request.thread_id, request.user_id),
-            selected.provider,
-            selected.model,
         )
         self._named_sessions.set_context_window(
             chat_id,

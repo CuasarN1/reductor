@@ -37,7 +37,11 @@ Task folder seeds include:
 
 Startup/maintenance behavior:
 
-- stale `running` entries -> downgraded to `failed`
+- stale `running` entries become `failed` and await an explicit follow-up
+- resume uses a compatible saved CLI identity where possible. If the model or
+  context changed, verify completed actions and put the next safe step under
+  `## Progress` in the task's `TASKMEMORY.md`. A fresh continuation receives
+  that progress and the follow-up. Missing or empty progress stops execution.
 - orphan entries/folders are cleaned
 - periodic orphan cleanup runs every 5 hours
 

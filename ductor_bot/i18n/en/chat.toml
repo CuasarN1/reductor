@@ -90,10 +90,10 @@ matrix_update = "**Update available:** `{version}`\nUse `/upgrade` to update."
 matrix_upgraded_restarting = "Upgraded {old} → {new}. Restarting..."
 
 [recovery]
-named_header = "**Auto-Recovery**"
-named_body = "Resuming background session **{session}**\n`{preview}`"
-interrupted_header = "**Interrupted Task**"
-interrupted_body = "A task was interrupted during restart.\n`{preview}`\nPlease re-send to continue."
+named_header = "**Interrupted session**"
+named_body = "Verify what already ran before continuing. Send the next safe step to `@{session}`."
+interrupted_header = "**Interrupted session**"
+interrupted_body = "Verify what already ran before continuing."
 
 # -- Memory --------------------------------------------------------------------
 

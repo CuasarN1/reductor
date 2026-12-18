@@ -413,6 +413,9 @@ class NamedSessionRegistry:
                 continue
             results.append(ns)
             to_remove.append(key)
+        if to_remove:
+            # Persist the idle state so later restarts do not notify again.
+            self._persist()
         for key in to_remove:
             del self._recovered_running[key]
         return sorted(results, key=lambda s: s.created_at)
