@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
+from ductor_bot.config import AUTO_MODEL_SELECTOR
 from ductor_bot.model_policy import SelectedModelTarget
 from ductor_bot.tasks.models import (
     TaskEntry,
@@ -303,11 +304,8 @@ class TaskHub:
         if entry.status not in _RESUMABLE:
             msg = f"Task '{task_id}' is still {entry.status}"
             raise ValueError(msg)
-        if not entry.session_id:
+        if not entry.session_id and entry.provider and entry.model and not fresh_context:
             msg = f"Task '{task_id}' has no resumable session"
-            raise ValueError(msg)
-        if not entry.provider:
-            msg = f"Task '{task_id}' has no provider recorded"
             raise ValueError(msg)
 
         # #158: the persisted status can lag behind the actual execution
@@ -370,11 +368,8 @@ class TaskHub:
             if entry.status not in _RESUMABLE:
                 msg = f"Task '{task_id}' is still {entry.status}"
                 raise ValueError(msg)
-            if not entry.session_id:
+            if not entry.session_id and entry.provider and entry.model:
                 msg = f"Task '{task_id}' has no resumable session"
-                raise ValueError(msg)
-            if not entry.provider:
-                msg = f"Task '{task_id}' has no provider recorded"
                 raise ValueError(msg)
             inflight = self._in_flight.get(task_id)
             if inflight and inflight.asyncio_task and not inflight.asyncio_task.done():
@@ -396,26 +391,54 @@ class TaskHub:
                 model_selection_origin="infrastructure",
                 inherit_context=entry.inherit_context,
             )
+            had_saved_target = bool(entry.provider and entry.model)
             selected = await handler(
                 submit,
                 SelectedModelTarget(
                     model=entry.model,
                     provider=entry.provider,
                     reasoning_effort=entry.thinking or None,
-                ),
+                )
+                if had_saved_target
+                else None,
             )
-            if selected.model != entry.model or selected.provider != entry.provider:
+            if had_saved_target and (
+                selected.model != entry.model or selected.provider != entry.provider
+            ):
                 msg = "Task resume routing cannot change the persisted provider/model"
                 raise ValueError(msg)
+            if not selected.provider or not selected.model or selected.model == AUTO_MODEL_SELECTOR:
+                msg = "Task routing did not return a concrete provider/model"
+                raise ValueError(msg)
+            if not had_saved_target:
+                origin = (
+                    "policy"
+                    if not entry.provider and not entry.model
+                    else entry.model_selection_origin
+                )
+                self._registry.update_status(
+                    task_id,
+                    entry.status,
+                    provider=selected.provider,
+                    model=selected.model,
+                    model_selection_origin=origin,
+                )
+                entry.provider = selected.provider
+                entry.model = selected.model
+                entry.model_selection_origin = origin
             self._registry.update_status(
                 task_id,
                 entry.status,
                 thinking=selected.reasoning_effort or "",
             )
             entry.thinking = selected.reasoning_effort or ""
-            fresh_context = entry.context_window != submit.context_window or (
-                bool(submit.context_signature)
-                and entry.context_signature != submit.context_signature
+            fresh_context = (
+                not had_saved_target
+                or entry.context_window != submit.context_window
+                or (
+                    bool(submit.context_signature)
+                    and entry.context_signature != submit.context_signature
+                )
             )
             if fresh_context:
                 self._registry.update_status(
@@ -612,23 +635,77 @@ class TaskHub:
         delivery_task.add_done_callback(self._pending_deliveries.discard)
         return delivery_task
 
-    def _bind_task_target(
-        self, cli: CLIService, entry: TaskEntry, request: AgentRequest
-    ) -> AgentRequest:
+    async def _bind_task_target(self, entry: TaskEntry, request: AgentRequest) -> AgentRequest:
         """Keep a task's persisted target and actual CLI request identical."""
-        provider, model = (
-            (entry.provider, entry.model)
-            if entry.provider and entry.model
-            else cli.resolve_provider(request)
-        )
-        if not provider or not model:
-            msg = "Task target has no concrete provider/model"
-            raise ValueError(msg)
-        if (entry.provider, entry.model) != (provider, model):
-            self._registry.update_status(entry.task_id, "running", provider=provider, model=model)
-            entry.provider = provider
-            entry.model = model
-        return replace(request, provider_override=provider, model_override=model)
+        async with self._routing_lock(("bind", entry.task_id)):
+            had_saved_target = bool(entry.provider and entry.model)
+            resolved_origin = (
+                "policy" if not entry.provider and not entry.model else entry.model_selection_origin
+            )
+            if had_saved_target:
+                provider, model = entry.provider, entry.model
+                effort = entry.thinking
+            else:
+                handler = self._route_handlers.get(entry.parent_agent)
+                if handler is None:
+                    msg = f"Task routing unavailable for agent '{entry.parent_agent}'"
+                    raise ValueError(msg)
+                submit = TaskSubmit(
+                    chat_id=entry.chat_id,
+                    prompt=entry.original_prompt or request.prompt,
+                    message_id=0,
+                    thread_id=entry.thread_id,
+                    parent_agent=entry.parent_agent,
+                    user_id=entry.user_id,
+                    transport=entry.transport,
+                    provider_override=entry.provider,
+                    model_override=entry.model,
+                    thinking_override=entry.thinking,
+                    model_selection_origin=(
+                        entry.model_selection_origin
+                        if entry.provider or entry.model
+                        else "infrastructure"
+                    ),
+                    inherit_context=entry.inherit_context,
+                )
+                selected = await handler(submit, None)
+                provider, model = selected.provider, selected.model
+                effort = selected.reasoning_effort or ""
+            if not provider or not model:
+                msg = "Task target has no concrete provider/model"
+                raise ValueError(msg)
+            if model == AUTO_MODEL_SELECTOR:
+                msg = "Task routing returned an unresolved automatic model selector"
+                raise ValueError(msg)
+            if not had_saved_target:
+                self._registry.update_status(
+                    entry.task_id,
+                    "running",
+                    provider=provider,
+                    model=model,
+                    thinking=effort,
+                    session_id="",
+                    model_selection_origin=resolved_origin,
+                    context_window=submit.context_window,
+                    context_signature=submit.context_signature,
+                )
+                entry.provider = provider
+                entry.model = model
+                entry.thinking = effort
+                entry.model_selection_origin = resolved_origin
+                entry.context_window = submit.context_window
+                entry.context_signature = submit.context_signature
+            return replace(
+                request,
+                provider_override=provider,
+                model_override=model,
+                reasoning_effort_override=effort or None,
+                model_selection_origin=(
+                    request.model_selection_origin if had_saved_target else resolved_origin
+                ),
+                context_window_override=entry.context_window,
+                resume_session=request.resume_session if had_saved_target else None,
+            )
 
     async def _run(
         self,
@@ -668,7 +745,7 @@ class TaskHub:
                 resume_session=resume_session,
             )
 
-            request = self._bind_task_target(cli, entry, request)
+            request = await self._bind_task_target(entry, request)
             response = await cli.execute(request)
 
             elapsed = time.monotonic() - t0

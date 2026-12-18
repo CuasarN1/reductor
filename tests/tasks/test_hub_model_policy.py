@@ -97,6 +97,11 @@ async def test_submit_then_resume_reuses_allowed_infrastructure_model(tmp_path: 
     hub, registry = _hub(tmp_path, service)
     cli_response = CLIResponse(result="done", session_id="sess-1")
 
+    async def route(_submit: TaskSubmit, _saved: SelectedModelTarget | None) -> SelectedModelTarget:
+        return SelectedModelTarget(provider="claude", model="sonnet")
+
+    hub.set_route_handler("main", route)
+
     with patch("ductor_bot.cli.service.create_cli") as create_cli:
         cli = AsyncMock()
         cli.send.return_value = cli_response
@@ -190,6 +195,7 @@ async def test_capacity_rejection_skips_router_and_artifact_creation(tmp_path: P
         create_cli.return_value = cli
         hub.submit(_submit())
         await asyncio.sleep(0)
+        route.reset_mock()
 
         with pytest.raises(ValueError, match="Too many background tasks"):
             await hub.submit_routed(_submit())

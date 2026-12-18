@@ -19,6 +19,7 @@
 - Idle, message-limit, daily, and recovery resets now retain the persisted model origin when retaining the same selected model, even if the CLI returns no new session ID.
 - Heartbeat and silent memory flush/compaction now use the active session's provider/model and skip verified missing or policy-denied targets without rewriting session state. Cooldown and other no-op checks remain read-only.
 - Inter-agent named sessions now execute and retry with their saved concrete provider/model. Task execution binds its persisted or resolved target into the CLI request. Verified missing or policy-denied pins stop safely; unresolved `provider-default` selectors cannot reach a CLI invocation.
+- Legacy direct tasks with no saved target now resolve through the live model-policy callback, persist the verified target, reasoning effort, and policy origin before execution, and start fresh when an old targetless session ID cannot be attributed safely. Missing or policy-denied inventory fails without invoking a CLI.
 - `/context` warns before and after a choice that the next message starts a new Codex conversation without previous provider context. Stale choices reconcile to `auto`; old cache and session JSON remains readable.
 
 

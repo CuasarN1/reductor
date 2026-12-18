@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from ductor_bot.cli.process_registry import ProcessRegistry
+from ductor_bot.model_policy import SelectedModelTarget
 from ductor_bot.tasks.hub import TaskHub
 from ductor_bot.tasks.models import TaskResult, TaskSubmit
 from ductor_bot.tasks.registry import TaskRegistry
@@ -45,6 +46,25 @@ def _make_cli_service(
     cli.execute = AsyncMock(return_value=response)
     cli.resolve_provider = MagicMock(return_value=("claude", "opus"))
     return cli
+
+
+@pytest.fixture(autouse=True)
+def _wire_test_router(monkeypatch: pytest.MonkeyPatch) -> None:
+    original = TaskHub.__init__
+
+    def init_with_router(self: TaskHub, *args: object, **kwargs: object) -> None:
+        original(self, *args, **kwargs)
+
+        async def route(
+            _submit: TaskSubmit, _saved: SelectedModelTarget | None
+        ) -> SelectedModelTarget:
+            return SelectedModelTarget(provider="claude", model="opus")
+
+        self.set_route_handler("main", route)
+        self.set_route_handler("sub1", route)
+        self.set_route_handler("unknown_agent", route)
+
+    monkeypatch.setattr(TaskHub, "__init__", init_with_router)
 
 
 def _submit(prompt: str = "test", name: str = "Test Task") -> TaskSubmit:
@@ -134,7 +154,7 @@ class TestSubmit:
 
         await hub.shutdown()
 
-    async def test_implicit_target_is_infrastructure_origin(
+    async def test_implicit_target_is_policy_origin(
         self, registry: TaskRegistry, tmp_path: Path
     ) -> None:
         cli = _make_cli_service()
@@ -152,7 +172,7 @@ class TestSubmit:
         request = cli.execute.call_args.args[0]
         assert request.model_override == "opus"
         assert request.provider_override == "claude"
-        assert request.model_selection_origin == "infrastructure"
+        assert request.model_selection_origin == "policy"
         entry = registry.get(task_id)
         assert entry is not None
         assert (entry.provider, entry.model) == (request.provider_override, request.model_override)
@@ -877,13 +897,21 @@ class TestResume:
 
         await hub.shutdown()
 
-    def test_resume_fails_if_no_provider(self, registry: TaskRegistry, tmp_path: Path) -> None:
+    async def test_resume_legacy_blank_target_starts_fresh(
+        self, registry: TaskRegistry, tmp_path: Path
+    ) -> None:
         hub = self._hub(registry, tmp_path)
         entry = registry.create(_submit(), "", "")
         registry.update_status(entry.task_id, "done", session_id="sess-1")
-
-        with pytest.raises(ValueError, match="no provider recorded"):
-            hub.resume(entry.task_id, "follow up")
+        hub.resume(entry.task_id, "follow up")
+        await asyncio.sleep(0.1)
+        saved = registry.get(entry.task_id)
+        assert saved is not None
+        assert (saved.provider, saved.model) == ("claude", "opus")
+        request = hub._cli_service.execute.call_args.args[0]
+        assert (request.provider_override, request.model_override) == ("claude", "opus")
+        assert request.resume_session is None
+        await hub.shutdown()
 
     def test_resume_fails_if_task_not_found(self, registry: TaskRegistry, tmp_path: Path) -> None:
         hub = self._hub(registry, tmp_path)
