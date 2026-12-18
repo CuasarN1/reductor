@@ -3,11 +3,82 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import patch
+
+import pytest
 
 from ductor_bot.infra.atomic_io import atomic_bytes_save, atomic_text_save
 
 
 class TestAtomicTextSave:
+    def test_windows_durable_write_flushes_file_and_replaces_without_directory_open(
+        self, tmp_path: Path
+    ) -> None:
+        import os
+
+        target = tmp_path / "test.txt"
+        target.write_text("old")
+        with (
+            patch("ductor_bot.infra.atomic_io._native_windows", return_value=True),
+            patch("ductor_bot.infra.atomic_io.os.open", wraps=os.open) as opened,
+            patch("ductor_bot.infra.atomic_io.os.fsync", wraps=os.fsync) as synced,
+        ):
+            atomic_text_save(target, "new", durable=True)
+        assert target.read_text() == "new"
+        synced.assert_called_once()
+        assert all(str(call.args[0]) != str(tmp_path) for call in opened.call_args_list)
+
+    def test_windows_file_fsync_failure_keeps_old_target(self, tmp_path: Path) -> None:
+        target = tmp_path / "test.txt"
+        target.write_text("old")
+        with (
+            patch("ductor_bot.infra.atomic_io._native_windows", return_value=True),
+            patch("ductor_bot.infra.atomic_io.os.fsync", side_effect=OSError("file fsync")),
+            pytest.raises(OSError, match="file fsync"),
+        ):
+            atomic_text_save(target, "new", durable=True)
+        assert target.read_text() == "old"
+
+    def test_windows_replace_failure_keeps_old_target(self, tmp_path: Path) -> None:
+        target = tmp_path / "test.txt"
+        target.write_text("old")
+        with (
+            patch("ductor_bot.infra.atomic_io._native_windows", return_value=True),
+            patch("ductor_bot.infra.atomic_io.Path.replace", side_effect=OSError("replace")),
+            pytest.raises(OSError, match="replace"),
+        ):
+            atomic_text_save(target, "new", durable=True)
+        assert target.read_text() == "old"
+
+    def test_windows_write_failure_keeps_old_target(self, tmp_path: Path) -> None:
+        target = tmp_path / "test.txt"
+        target.write_text("old")
+        with (
+            patch("ductor_bot.infra.atomic_io._native_windows", return_value=True),
+            pytest.raises(TypeError),
+        ):
+            atomic_text_save(target, None, durable=True)  # type: ignore[arg-type]
+        assert target.read_text() == "old"
+
+    def test_posix_parent_open_error_propagates_after_replace(self, tmp_path: Path) -> None:
+        import os
+
+        target = tmp_path / "test.txt"
+        real_open = os.open
+
+        def fail_parent(path: object, flags: int, *args: object, **kwargs: object) -> int:
+            if str(path) == str(tmp_path):
+                raise PermissionError("parent open")
+            return real_open(path, flags, *args, **kwargs)
+
+        with (
+            patch("ductor_bot.infra.atomic_io._native_windows", return_value=False),
+            patch("ductor_bot.infra.atomic_io.os.open", side_effect=fail_parent),
+            pytest.raises(PermissionError, match="parent open"),
+        ):
+            atomic_text_save(target, "new", durable=True)
+        assert target.read_text() == "new"
+
     def test_writes_content(self, tmp_path: Path) -> None:
         target = tmp_path / "test.txt"
         atomic_text_save(target, "hello world")

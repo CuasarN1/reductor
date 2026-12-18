@@ -502,3 +502,28 @@ async def test_cancel_during_routing_leaves_targetless_identity_unchanged(
     assert loaded is not None
     assert (loaded.provider, loaded.model, loaded.session_id) == ("", "", "unknown-legacy-id")
     await hub.shutdown()
+
+
+async def test_emulated_windows_routed_resume_commits_and_executes(
+    workspace: tuple[DuctorPaths, AgentConfig], tmp_path: Path
+) -> None:
+    import os
+
+    _orch, hub, registry, cli = _setup(workspace, tmp_path, _cache("gpt-new"))
+    entry = registry.create(_submit(), "", "")
+    registry.update_status(entry.task_id, "failed", session_id="unknown-legacy-id")
+    with (
+        patch("ductor_bot.infra.atomic_io._native_windows", return_value=True),
+        patch("ductor_bot.infra.atomic_io.os.open", wraps=os.open) as opened,
+    ):
+        await hub.resume_routed(entry.task_id, "continue")
+        await asyncio.sleep(0.1)
+    assert all(str(call.args[0]) != str(tmp_path) for call in opened.call_args_list)
+    cli.execute.assert_awaited_once()
+    request = cli.execute.call_args.args[0]
+    assert request.resume_session is None
+    assert (request.provider_override, request.model_override) == ("codex", "gpt-new")
+    reloaded = TaskRegistry(tmp_path / "tasks.json", tmp_path / "tasks").get(entry.task_id)
+    assert reloaded is not None
+    assert (reloaded.provider, reloaded.model, reloaded.session_id) == ("codex", "gpt-new", "saved")
+    await hub.shutdown()

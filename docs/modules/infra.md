@@ -14,6 +14,18 @@ Runtime infrastructure: process lifecycle, restart/update flow, Docker sandbox, 
 - shared observer/task helpers: `base_observer.py`, `base_task_observer.py`, `task_runner.py`
 - platform/process helpers: `platform.py`, `process_tree.py`
 
+## Atomic write durability
+
+`atomic_text_save(..., durable=True)` flushes and fsyncs the temporary file,
+then atomically replaces the destination. On POSIX it also fsyncs the parent
+directory and propagates any failure. Native Windows cannot open a directory
+for fsync through Python's CRT, so it commits the flushed file with
+`os.replace` without a directory fsync. This is the strongest sequence used by
+the supported Python standard-library path on Windows; a power loss immediately
+after replacement has a weaker directory-entry durability guarantee than POSIX.
+Task registry execution binding uses this durable mode. Other callers retain
+the existing default atomic-write behavior.
+
 ## Startup and recovery state
 
 State files under `~/.ductor/`:
