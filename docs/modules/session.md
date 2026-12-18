@@ -119,6 +119,8 @@ Behavior:
 - recovered-running sessions are tracked for startup recovery
 - inter-agent conversations use deterministic names `ia-<sender>`
 - stale CLI session IDs on those named sessions are retried once with a fresh session after update/cache-clear style failures
+- inter-agent calls and retries use the named session's saved provider/model; a verified missing or policy-denied target leaves its history intact and reports the failure
+- inter-agent requests have infrastructure origin and never inherit a Telegram topic context choice
 
 ## Persistence
 

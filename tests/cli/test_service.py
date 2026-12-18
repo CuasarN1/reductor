@@ -6,11 +6,14 @@ from collections.abc import AsyncGenerator
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
 from ductor_bot.cli.process_registry import ProcessRegistry
 from ductor_bot.cli.service import CLIService, CLIServiceConfig
 from ductor_bot.cli.stream_events import AssistantTextDelta, ResultEvent, StreamEvent, ToolUseEvent
 from ductor_bot.cli.types import AgentRequest, CLIResponse
 from ductor_bot.config import ModelPolicyConfig, ModelPolicyRule, ModelRegistry
+from ductor_bot.errors import CLIError
 
 
 def _make_service(**overrides: Any) -> CLIService:
@@ -32,6 +35,36 @@ def _make_service(**overrides: Any) -> CLIService:
         available_providers=frozenset({"claude"}),
         process_registry=ProcessRegistry(),
     )
+
+
+@pytest.mark.parametrize("provider_override", [None, "codex"])
+async def test_unresolved_auto_selector_never_reaches_cli(provider_override: str | None) -> None:
+    svc = _make_service(default_model="provider-default")
+    with (
+        patch("ductor_bot.cli.service.create_cli") as create,
+        pytest.raises(CLIError, match="not resolved"),
+    ):
+        await svc.execute(
+            AgentRequest(
+                prompt="hello",
+                provider_override=provider_override,
+                model_override="provider-default" if provider_override else None,
+            )
+        )
+    create.assert_not_called()
+
+
+async def test_gemini_auto_alias_remains_a_concrete_model() -> None:
+    svc = _make_service(default_model="provider-default")
+    with patch("ductor_bot.cli.service.create_cli") as create:
+        cli = AsyncMock()
+        cli.send.return_value = CLIResponse(result="ok")
+        create.return_value = cli
+        response = await svc.execute(
+            AgentRequest(prompt="hello", provider_override="gemini", model_override="auto")
+        )
+    assert response.result == "ok"
+    assert create.call_args.args[0].model == "auto"
 
 
 async def test_execute_returns_agent_response() -> None:

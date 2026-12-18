@@ -146,13 +146,16 @@ class TestSubmit:
         )
         hub.set_result_handler("main", AsyncMock())
 
-        hub.submit(_submit())
+        task_id = hub.submit(_submit())
         await asyncio.sleep(0.1)
 
         request = cli.execute.call_args.args[0]
-        assert request.model_override is None
-        assert request.provider_override is None
+        assert request.model_override == "opus"
+        assert request.provider_override == "claude"
         assert request.model_selection_origin == "infrastructure"
+        entry = registry.get(task_id)
+        assert entry is not None
+        assert (entry.provider, entry.model) == (request.provider_override, request.model_override)
 
         await hub.shutdown()
 

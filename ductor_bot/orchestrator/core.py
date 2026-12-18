@@ -25,6 +25,7 @@ from ductor_bot.errors import (
     WebhookError,
     WorkspaceError,
 )
+from ductor_bot.i18n import t
 from ductor_bot.infra.docker import DockerManager
 from ductor_bot.infra.inflight import InflightTracker
 from ductor_bot.model_policy import (
@@ -36,6 +37,7 @@ from ductor_bot.model_policy import (
     model_denied_text,
     model_policy_admin_user_ids,
     model_switch_denied_text,
+    no_models_available_text,
     request_policy_denial,
     subject_id_for_key,
 )
@@ -303,6 +305,22 @@ class Orchestrator:
         self._task_hub = hub
         hub.start_maintenance()
 
+    def concrete_target_denial(self, key: SessionKey, provider: str, model: str) -> str | None:
+        """Validate a saved execution target without selecting another model."""
+        if not model or model == AUTO_MODEL_SELECTOR:
+            return no_models_available_text()
+        if self._providers.has_verified_inventory(
+            provider
+        ) and not self._providers.is_available_model(provider, model):
+            return t("model.pinned_unavailable", model=model)
+        return request_policy_denial(
+            self._config,
+            subject_id_for_key(key),
+            model,
+            provider=provider,
+            reasoning_effort=self._config.reasoning_effort,
+        )
+
     async def resolve_silent_session(
         self, key: SessionKey, snapshot: SessionData
     ) -> SessionData | None:
@@ -317,27 +335,13 @@ class Orchestrator:
         ):
             logger.info("Silent turn skipped: session target changed chat=%s", key.chat_id)
             return None
-        if self._providers.has_verified_inventory(
-            current.provider
-        ) and not self._providers.is_available_model(current.provider, current.model):
-            logger.warning(
-                "Silent turn skipped: pinned model unavailable provider=%s model=%s",
-                current.provider,
-                current.model,
-            )
-            return None
-        denial = request_policy_denial(
-            self._config,
-            subject_id_for_key(key),
-            current.model,
-            provider=current.provider,
-            reasoning_effort=self._config.reasoning_effort,
-        )
+        denial = self.concrete_target_denial(key, current.provider, current.model)
         if denial:
             logger.warning(
-                "Silent turn skipped: model policy denied provider=%s model=%s",
+                "Silent turn skipped: target unavailable or denied provider=%s model=%s reason=%s",
                 current.provider,
                 current.model,
+                denial,
             )
             return None
         return current

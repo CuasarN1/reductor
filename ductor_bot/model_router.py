@@ -79,6 +79,8 @@ async def classify_model_target(  # noqa: PLR0913
         model_override=router_target.model,
         provider_override=router_target.provider,
         reasoning_effort_override=router_target.reasoning_effort,
+        model_selection_origin="infrastructure",
+        inherit_topic_context=False,
         chat_id=chat_id,
         topic_id=topic_id,
         user_id=user_id,

@@ -25,7 +25,8 @@ from ductor_bot.cli.stream_events import (
     ToolUseEvent,
 )
 from ductor_bot.cli.types import AgentRequest, AgentResponse, CLIResponse
-from ductor_bot.config import ModelPolicyConfig
+from ductor_bot.config import AUTO_MODEL_SELECTOR, ModelPolicyConfig
+from ductor_bot.errors import CLIError
 from ductor_bot.model_policy import (
     model_switch_denied_text,
     request_policy_denial_for_policy,
@@ -472,8 +473,13 @@ class CLIService:
     def resolve_provider(self, request: AgentRequest) -> tuple[str, str]:
         """Return ``(provider, model)`` that would be used for *request*."""
         if request.provider_override:
-            return request.provider_override, request.model_override or ""
+            model = request.model_override or ""
+            if model == AUTO_MODEL_SELECTOR:
+                raise CLIError("Automatic model selector was not resolved before CLI execution")
+            return request.provider_override, model
         model = request.model_override or self._config.default_model
+        if model == AUTO_MODEL_SELECTOR:
+            raise CLIError("Automatic model selector was not resolved before CLI execution")
         return self._models.provider_for(model), model
 
     def _make_cli(self, request: AgentRequest, *, router: bool = False) -> BaseCLI:

@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 
     from ductor_bot.cli.process_registry import ProcessRegistry
     from ductor_bot.cli.service import CLIService
+    from ductor_bot.cli.types import AgentRequest
     from ductor_bot.config import TasksConfig
     from ductor_bot.tasks.registry import TaskRegistry
     from ductor_bot.workspace.paths import DuctorPaths
@@ -611,6 +612,24 @@ class TaskHub:
         delivery_task.add_done_callback(self._pending_deliveries.discard)
         return delivery_task
 
+    def _bind_task_target(
+        self, cli: CLIService, entry: TaskEntry, request: AgentRequest
+    ) -> AgentRequest:
+        """Keep a task's persisted target and actual CLI request identical."""
+        provider, model = (
+            (entry.provider, entry.model)
+            if entry.provider and entry.model
+            else cli.resolve_provider(request)
+        )
+        if not provider or not model:
+            msg = "Task target has no concrete provider/model"
+            raise ValueError(msg)
+        if (entry.provider, entry.model) != (provider, model):
+            self._registry.update_status(entry.task_id, "running", provider=provider, model=model)
+            entry.provider = provider
+            entry.model = model
+        return replace(request, provider_override=provider, model_override=model)
+
     async def _run(
         self,
         entry: TaskEntry,
@@ -649,15 +668,7 @@ class TaskHub:
                 resume_session=resume_session,
             )
 
-            # Pre-resolve effective provider/model so the entry is never empty
-            eff_provider, eff_model = cli.resolve_provider(request)
-            if eff_provider and not entry.provider:
-                self._registry.update_status(
-                    entry.task_id, "running", provider=eff_provider, model=eff_model
-                )
-                entry.provider = eff_provider
-                entry.model = eff_model
-
+            request = self._bind_task_target(cli, entry, request)
             response = await cli.execute(request)
 
             elapsed = time.monotonic() - t0

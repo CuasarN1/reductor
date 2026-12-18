@@ -16,6 +16,9 @@ def _make_orch(active: Any) -> MagicMock:
         return_value=AgentResponse(result="ok", session_id="any", is_error=False)
     )
     orch._config.cli_timeout = 60
+    orch._config.model = "opus"
+    orch.resolve_runtime_target.return_value = ("opus", "claude")
+    orch.concrete_target_denial.return_value = None
     return orch
 
 
@@ -38,15 +41,15 @@ class TestInjectPromptProviderOverride:
         assert req.model_override == "gpt-5.5"
         assert req.resume_session == "sid"
 
-    async def test_falls_back_to_none_when_no_active_session(self) -> None:
+    async def test_resolves_concrete_target_when_no_active_session(self) -> None:
         orch = _make_orch(None)
 
         with patch("ductor_bot.orchestrator.injection._update_session", new=AsyncMock()):
             await _inject_prompt(orch, "hi", chat_id=1, process_label="task_result:x")
 
         req = _captured_request(orch)
-        assert req.provider_override is None
-        assert req.model_override is None
+        assert req.provider_override == "claude"
+        assert req.model_override == "opus"
         assert req.resume_session is None
 
     async def test_claude_active_session(self) -> None:
@@ -59,3 +62,58 @@ class TestInjectPromptProviderOverride:
         req = _captured_request(orch)
         assert req.provider_override == "claude"
         assert req.model_override == "opus"
+
+
+async def test_injection_resolves_auto_to_concrete_model(orch: object) -> None:
+    from ductor_bot.cli.codex_cache import CodexModelCache
+    from ductor_bot.cli.codex_discovery import CodexModelInfo
+    from ductor_bot.orchestrator.core import Orchestrator
+
+    assert isinstance(orch, Orchestrator)
+    orch._config.provider = "codex"
+    orch._config.model = "provider-default"
+    orch._providers._available_providers = frozenset({"codex"})
+    orch._providers._codex_cache_fn = lambda: CodexModelCache(
+        "live", [CodexModelInfo("gpt-new", "new", "", ("low",), "low", True)]
+    )
+    execute = AsyncMock(return_value=AgentResponse(result="ok"))
+    object.__setattr__(orch._cli_service, "execute", execute)
+    await _inject_prompt(orch, "hi", chat_id=999, process_label="task_result:x")
+    request = execute.call_args[0][0]
+    assert (request.provider_override, request.model_override) == ("codex", "gpt-new")
+    assert request.model_selection_origin == "infrastructure"
+    assert not request.inherit_topic_context
+
+
+async def test_injection_saved_pin_missing_then_unverified_preserves_history(orch: object) -> None:
+    from ductor_bot.cli.codex_cache import CodexModelCache
+    from ductor_bot.cli.codex_discovery import CodexModelInfo
+    from ductor_bot.orchestrator.core import Orchestrator
+    from ductor_bot.session import SessionKey
+
+    assert isinstance(orch, Orchestrator)
+    orch._config.provider = "codex"
+    orch._config.model = "provider-default"
+    orch._providers._available_providers = frozenset({"codex"})
+    new = CodexModelInfo("gpt-new", "new", "", ("low",), "low", True)
+    orch._providers._codex_cache_fn = lambda: CodexModelCache("live", [new])
+    key = SessionKey.telegram(999, None, None)
+    session, _ = await orch._sessions.resolve_session(
+        key, provider="codex", model="gpt-manual", model_origin="manual"
+    )
+    session.session_id = "manual-history"
+    await orch._sessions._save({key.storage_key: session})
+    execute = AsyncMock(return_value=AgentResponse(result="ok", session_id="manual-history"))
+    object.__setattr__(orch._cli_service, "execute", execute)
+    unavailable = await _inject_prompt(orch, "hi", chat_id=999, process_label="task_result:x")
+    assert "gpt-manual" in unavailable
+    execute.assert_not_called()
+    assert (await orch._sessions.get_active(key)).session_id == "manual-history"
+    orch._providers._codex_cache_fn = lambda: None
+    await _inject_prompt(orch, "hi", chat_id=999, process_label="task_result:x")
+    request = execute.call_args[0][0]
+    assert (request.provider_override, request.model_override, request.resume_session) == (
+        "codex",
+        "gpt-manual",
+        "manual-history",
+    )

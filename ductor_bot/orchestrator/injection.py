@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import logging
 import time
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from ductor_bot.cli.types import AgentRequest
+from ductor_bot.config import AUTO_MODEL_SELECTOR
+from ductor_bot.model_policy import no_models_available_text
 from ductor_bot.orchestrator.flows import _is_invalid_session, _update_session
 from ductor_bot.session.key import SessionKey
 from ductor_bot.session.named import NamedSession
@@ -53,6 +56,20 @@ async def _inject_prompt(  # noqa: PLR0913
     key = SessionKey(transport=transport, chat_id=chat_id, topic_id=topic_id)
     active = await orch._sessions.get_active(key)
     resume_id = active.session_id if active else None
+    if active is not None:
+        provider, model = active.provider, active.model
+    elif orch._config.model == AUTO_MODEL_SELECTOR:
+        selected = orch.automatic_default_target(key)
+        if selected is None:
+            return no_models_available_text()
+        provider, model = selected.provider, selected.model
+    else:
+        model, provider = orch.resolve_runtime_target(orch._config.model)
+    if denial := orch.concrete_target_denial(key, provider, model):
+        logger.warning(
+            "Inter-agent injection skipped provider=%s model=%s reason=%s", provider, model, denial
+        )
+        return denial
 
     request = AgentRequest(
         prompt=prompt,
@@ -60,8 +77,8 @@ async def _inject_prompt(  # noqa: PLR0913
         topic_id=topic_id,
         transport=transport,
         process_label=process_label,
-        provider_override=active.provider if active else None,
-        model_override=active.model if active else None,
+        provider_override=provider,
+        model_override=model,
         model_selection_origin="infrastructure",
         resume_session=resume_id,
         timeout_seconds=orch._config.cli_timeout,
@@ -69,7 +86,7 @@ async def _inject_prompt(  # noqa: PLR0913
 
     response = await orch._cli_service.execute(request)
 
-    if active and response:
+    if active and response and not response.is_error:
         await _update_session(orch, active, response)
 
     return response.result if response else ""
@@ -112,15 +129,39 @@ def _get_or_create_interagent_session(
     session_name = f"ia-{sender}"
     provider_switch_notice = ""
 
-    if new_session and orch._named_sessions.end_session(chat_id, session_name):
-        logger.info("Inter-agent session reset: %s (sender=%s)", session_name, sender)
-
-    model_name, provider_name = orch.resolve_runtime_target(orch._config.model)
-
     ns = orch._named_sessions.get(chat_id, session_name)
+    configured_provider = (
+        orch._config.provider
+        if orch._config.model == AUTO_MODEL_SELECTOR
+        else orch.models.provider_for(orch._config.model)
+    )
+    key = SessionKey(transport=_transport_id(orch._config.transport), chat_id=chat_id)
+    # A same-provider session keeps its saved model across default changes.
+    if (
+        ns is not None
+        and ns.status != "ended"
+        and not new_session
+        and ns.provider == configured_provider
+    ):
+        if denial := orch.concrete_target_denial(key, ns.provider, ns.model):
+            raise ValueError(denial)
+        return ns, False, ""
+
+    if orch._config.model == AUTO_MODEL_SELECTOR:
+        selected = orch.automatic_default_target(key)
+        if selected is None:
+            raise ValueError(no_models_available_text())
+        model_name, provider_name = selected.model, selected.provider
+    else:
+        model_name, provider_name = orch.resolve_runtime_target(orch._config.model)
+    if denial := orch.concrete_target_denial(key, provider_name, model_name):
+        raise ValueError(denial)
+
     if ns is not None and ns.status != "ended":
-        # Detect provider/model mismatch → session ID is not portable
-        if ns.provider != provider_name:
+        if new_session:
+            orch._named_sessions.end_session(chat_id, session_name)
+            logger.info("Inter-agent session reset: %s (sender=%s)", session_name, sender)
+        elif ns.provider != provider_name:
             old_provider = ns.provider
             orch._named_sessions.end_session(chat_id, session_name)
             logger.info(
@@ -136,8 +177,6 @@ def _get_or_create_interagent_session(
                 f"resumable and has been ended.\n"
                 f"A new session `{session_name}` was started with `{provider_name}`."
             )
-        else:
-            return ns, False, ""
 
     ns = NamedSession(
         name=session_name,
@@ -152,6 +191,24 @@ def _get_or_create_interagent_session(
     orch._named_sessions.add(ns)
     logger.info("Inter-agent named session created: %s (sender=%s)", session_name, sender)
     return ns, True, provider_switch_notice
+
+
+def _interagent_request(
+    ns: NamedSession, prompt: str, sender: str, transport: str, timeout: float
+) -> AgentRequest:
+    """Bind every inter-agent CLI call to its persisted named-session target."""
+    return AgentRequest(
+        prompt=prompt,
+        provider_override=ns.provider,
+        model_override=ns.model,
+        model_selection_origin="infrastructure",
+        inherit_topic_context=False,
+        chat_id=ns.chat_id,
+        transport=transport,
+        process_label=f"interagent:{sender}",
+        resume_session=ns.session_id or None,
+        timeout_seconds=timeout,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -179,11 +236,13 @@ async def handle_interagent_message(
     own_name = orch._cli_service._config.agent_name
     chat_id = _interagent_chat_id(orch)
     transport = _transport_id(orch._config.transport)
-    ns, _is_new, provider_switch_notice = _get_or_create_interagent_session(
-        orch,
-        sender,
-        new_session=new_session,
-    )
+    try:
+        ns, _is_new, provider_switch_notice = _get_or_create_interagent_session(
+            orch, sender, new_session=new_session
+        )
+    except ValueError as exc:
+        logger.warning("Inter-agent target unavailable sender=%s reason=%s", sender, exc)
+        return str(exc), f"ia-{sender}", ""
 
     prompt = (
         f"[INTER-AGENT MESSAGE from '{sender}' to '{own_name}']\n"
@@ -194,14 +253,7 @@ async def handle_interagent_message(
     )
 
     ns.status = "running"
-    request = AgentRequest(
-        prompt=prompt,
-        chat_id=chat_id,
-        transport=transport,
-        process_label=f"interagent:{sender}",
-        resume_session=ns.session_id or None,
-        timeout_seconds=orch._config.cli_timeout,
-    )
+    request = _interagent_request(ns, prompt, sender, transport, orch._config.cli_timeout)
 
     try:
         response = await orch._cli_service.execute(request)
@@ -228,17 +280,18 @@ async def handle_interagent_message(
             ns.name,
             stale_id,
         )
+        key = SessionKey(transport=transport, chat_id=chat_id)
+        if denial := orch.concrete_target_denial(key, ns.provider, ns.model):
+            ns.status = "idle"
+            logger.warning(
+                "Inter-agent retry skipped target=%s/%s reason=%s", ns.provider, ns.model, denial
+            )
+            return denial, ns.name, provider_switch_notice
         orch._named_sessions.end_session(chat_id, ns.name)
-        ns, _, _ = _get_or_create_interagent_session(orch, sender, new_session=True)
+        ns = replace(ns, session_id="", message_count=0, status="running", created_at=time.time())
+        orch._named_sessions.add(ns)
         ns.status = "running"
-        retry_request = AgentRequest(
-            prompt=prompt,
-            chat_id=chat_id,
-            transport=transport,
-            process_label=f"interagent:{sender}",
-            resume_session=None,
-            timeout_seconds=orch._config.cli_timeout,
-        )
+        retry_request = _interagent_request(ns, prompt, sender, transport, orch._config.cli_timeout)
         try:
             response = await orch._cli_service.execute(retry_request)
         except Exception:
@@ -260,7 +313,7 @@ async def handle_interagent_message(
             else recovery_notice
         )
 
-    if response and response.session_id:
+    if response and not response.is_error and response.session_id:
         orch._named_sessions.update_after_response(
             chat_id, ns.name, response.session_id, status="idle"
         )
