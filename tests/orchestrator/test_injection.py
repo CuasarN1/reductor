@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -74,7 +76,7 @@ async def test_injection_resolves_auto_to_concrete_model(orch: object) -> None:
     orch._config.model = "provider-default"
     orch._providers._available_providers = frozenset({"codex"})
     orch._providers._codex_cache_fn = lambda: CodexModelCache(
-        "live", [CodexModelInfo("gpt-new", "new", "", ("low",), "low", True)]
+        datetime.now(UTC).isoformat(), [CodexModelInfo("gpt-new", "new", "", ("low",), "low", True)]
     )
     execute = AsyncMock(return_value=AgentResponse(result="ok"))
     object.__setattr__(orch._cli_service, "execute", execute)
@@ -96,7 +98,7 @@ async def test_injection_saved_pin_missing_then_unverified_preserves_history(orc
     orch._config.model = "provider-default"
     orch._providers._available_providers = frozenset({"codex"})
     new = CodexModelInfo("gpt-new", "new", "", ("low",), "low", True)
-    orch._providers._codex_cache_fn = lambda: CodexModelCache("live", [new])
+    orch._providers._codex_cache_fn = lambda: CodexModelCache(datetime.now(UTC).isoformat(), [new])
     key = SessionKey.telegram(999, None, None)
     session, _ = await orch._sessions.resolve_session(
         key, provider="codex", model="gpt-manual", model_origin="manual"

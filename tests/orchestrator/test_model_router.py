@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import json
 from unittest.mock import AsyncMock, MagicMock
 
@@ -32,7 +34,7 @@ def _codex_model(model_id: str) -> CodexModelInfo:
 def _enable_codex_inventory(orch: Orchestrator) -> None:
     orch._config.model = "provider-default"
     cache = CodexModelCache(
-        "now",
+        datetime.now(UTC).isoformat(),
         [
             _codex_model("gpt-6-luna"),
             _codex_model("gpt-6-sol"),

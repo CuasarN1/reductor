@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from pathlib import Path
 
 import pytest
@@ -42,15 +44,15 @@ def provider(cache: CodexModelCache) -> ProviderManager:
 
 
 def test_router_disappearing_pin_and_default_change() -> None:
-    cache = CodexModelCache("now", [model("gpt-old", default=True), model("gpt-new")])
+    cache = CodexModelCache(datetime.now(UTC).isoformat(), [model("gpt-old", default=True), model("gpt-new")])
     mgr = provider(cache)
     assert mgr.resolve_router_target("codex", ["gpt-gone"], "gpt-old", "low").model == "gpt-old"
-    mgr._codex_cache_fn = lambda: CodexModelCache("later", [model("gpt-new", default=True)])
+    mgr._codex_cache_fn = lambda: CodexModelCache(datetime.now(UTC).isoformat(), [model("gpt-new", default=True)])
     assert mgr.resolve_router_target("codex", ["gpt-gone"], "gpt-old", "low").model == "gpt-new"
 
 
 def test_router_invalid_effort_and_one_candidate() -> None:
-    mgr = provider(CodexModelCache("now", [model("gpt-one", efforts=("medium",))]))
+    mgr = provider(CodexModelCache(datetime.now(UTC).isoformat(), [model("gpt-one", efforts=("medium",))]))
     target = mgr.resolve_router_target("codex", [], "provider-default", "xhigh")
     assert target is not None
     assert (target.model, target.reasoning_effort) == ("gpt-one", "medium")
@@ -88,7 +90,7 @@ def test_discovery_context_metadata_and_old_cache() -> None:
         }
     )
     assert old.models[0].context_window is None
-    assert CodexModelCache.from_json(CodexModelCache("new", [parsed]).to_json()).models[0] == parsed
+    assert CodexModelCache.from_json(CodexModelCache(datetime.now(UTC).isoformat(), [parsed]).to_json()).models[0] == parsed
 
 
 def test_context_choices_and_cli_flags() -> None:
@@ -178,7 +180,7 @@ def test_recommended_model_used_when_default_missing() -> None:
         False,
         is_recommended=True,
     )
-    mgr = provider(CodexModelCache("now", [model("gpt-other"), recommended]))
+    mgr = provider(CodexModelCache(datetime.now(UTC).isoformat(), [model("gpt-other"), recommended]))
     assert mgr.default_model_for_provider("codex") == "gpt-recommended"
     target = mgr.resolve_router_target("codex", [], "provider-default", "low")
     assert target is not None
@@ -189,8 +191,8 @@ def test_automatic_execution_default_tracks_discovery() -> None:
     from ductor_bot.cli.param_resolver import resolve_cli_config
 
     config = AgentConfig(provider="codex", model="provider-default")
-    first = CodexModelCache("now", [model("gpt-first", default=True), model("gpt-second")])
-    second = CodexModelCache("later", [model("gpt-second", default=True)])
+    first = CodexModelCache(datetime.now(UTC).isoformat(), [model("gpt-first", default=True), model("gpt-second")])
+    second = CodexModelCache(datetime.now(UTC).isoformat(), [model("gpt-second", default=True)])
     assert resolve_cli_config(config, first).model == "gpt-first"
     assert resolve_cli_config(config, second).model == "gpt-second"
     mgr = provider(second)
@@ -201,7 +203,7 @@ def test_automatic_execution_default_tracks_discovery() -> None:
 def test_router_does_not_call_hardcoded_fallback_inventory() -> None:
     from ductor_bot.cli.codex_cache import _FALLBACK_CODEX_MODELS
 
-    cache = CodexModelCache("now", list(_FALLBACK_CODEX_MODELS))
+    cache = CodexModelCache(datetime.now(UTC).isoformat(), list(_FALLBACK_CODEX_MODELS))
     assert cache.is_hardcoded_fallback
     assert provider(cache).resolve_router_target("codex", [], "provider-default", "low") is None
 
@@ -212,7 +214,7 @@ async def test_missing_pinned_resume_is_rejected(orch: object) -> None:
 
     assert isinstance(orch, Orchestrator)
     orch._providers._available_providers = frozenset({"codex"})
-    orch._providers._codex_cache_fn = lambda: CodexModelCache("now", [model("gpt-new")])
+    orch._providers._codex_cache_fn = lambda: CodexModelCache(datetime.now(UTC).isoformat(), [model("gpt-new")])
     with pytest.raises(ValueError, match="no longer available"):
         await orch.resolve_policy_execution_target(
             SessionKey.telegram(111, 1, 111),
@@ -224,7 +226,7 @@ async def test_missing_pinned_resume_is_rejected(orch: object) -> None:
 def test_unverified_fallback_excluded_from_all_automatic_inventory() -> None:
     from ductor_bot.cli.codex_cache import _FALLBACK_CODEX_MODELS
 
-    mgr = provider(CodexModelCache("now", list(_FALLBACK_CODEX_MODELS)))
+    mgr = provider(CodexModelCache(datetime.now(UTC).isoformat(), list(_FALLBACK_CODEX_MODELS)))
     assert mgr.available_models() == ()
     assert mgr.default_model_for_provider("codex") == ""
     assert not mgr.has_verified_inventory("codex")
@@ -239,7 +241,7 @@ def test_automatic_execution_never_uses_hardcoded_fallback(orch: object) -> None
     orch._config.provider = "codex"
     orch._config.model = "provider-default"
     orch._providers._available_providers = frozenset({"codex"})
-    orch._providers._codex_cache_fn = lambda: CodexModelCache("now", list(_FALLBACK_CODEX_MODELS))
+    orch._providers._codex_cache_fn = lambda: CodexModelCache(datetime.now(UTC).isoformat(), list(_FALLBACK_CODEX_MODELS))
     assert orch.automatic_default_target(SessionKey.telegram(111, 1, 111)) is None
 
 
@@ -253,7 +255,7 @@ async def test_context_menu_warns_and_auto_works_without_metadata(orch: object) 
     key = SessionKey.telegram(111, 7, 111)
     await orch._sessions.resolve_session(key, provider="codex", model="gpt-test")
     observer = MagicMock()
-    observer.get_cache.return_value = CodexModelCache("now", [model("gpt-test")])
+    observer.get_cache.return_value = CodexModelCache(datetime.now(UTC).isoformat(), [model("gpt-test")])
     orch._observers.codex_cache_obs = observer
     status = await cmd_context(orch, key, "/context")
     assert "new Codex conversation" in status.text
@@ -279,7 +281,7 @@ async def test_stale_context_reconciles_for_task_routing(orch: object) -> None:
     await orch._sessions.set_context_choice(key, "800000")
     observer = MagicMock()
     observer.get_cache.return_value = CodexModelCache(
-        "new",
+        datetime.now(UTC).isoformat(),
         [
             CodexModelInfo(
                 "gpt-test",
@@ -317,7 +319,7 @@ async def test_stale_context_reconciles_on_named_followup(orch: object) -> None:
     await orch._sessions.set_context_choice(key, "800000")
     observer = MagicMock()
     observer.get_cache.return_value = CodexModelCache(
-        "new",
+        datetime.now(UTC).isoformat(),
         [
             CodexModelInfo(
                 "gpt-test",
@@ -354,10 +356,10 @@ def test_oneshot_automatic_rejects_hardcoded_fallback() -> None:
 
     config = AgentConfig(provider="codex", model="provider-default")
     with pytest.raises(DuctorError, match="verified Codex"):
-        resolve_cli_config(config, CodexModelCache("now", list(_FALLBACK_CODEX_MODELS)))
+        resolve_cli_config(config, CodexModelCache(datetime.now(UTC).isoformat(), list(_FALLBACK_CODEX_MODELS)))
     explicit = AgentConfig(provider="codex", model="gpt-5.5")
     assert (
-        resolve_cli_config(explicit, CodexModelCache("now", list(_FALLBACK_CODEX_MODELS))).model
+        resolve_cli_config(explicit, CodexModelCache(datetime.now(UTC).isoformat(), list(_FALLBACK_CODEX_MODELS))).model
         == "gpt-5.5"
     )
 
@@ -411,7 +413,7 @@ async def test_stale_numeric_reconciles_on_ordinary_turn(orch: object) -> None:
     await orch._sessions._save({key.storage_key: session})
     observer = MagicMock()
     observer.get_cache.return_value = CodexModelCache(
-        "new",
+        datetime.now(UTC).isoformat(),
         [
             CodexModelInfo(
                 "gpt-test",
@@ -444,7 +446,7 @@ async def test_max_choice_tracks_shrinking_maximum(orch: object) -> None:
     await orch._sessions.set_context_choice(key, "max")
     observer = MagicMock()
     observer.get_cache.return_value = CodexModelCache(
-        "new",
+        datetime.now(UTC).isoformat(),
         [
             CodexModelInfo(
                 "gpt-test",
@@ -475,7 +477,7 @@ async def test_pinned_codex_history_survives_unverified_refresh(orch: object) ->
     session.session_id = "resume-me"
     await orch._sessions.update_session(session)
     orch._providers._available_providers = frozenset({"codex", "claude"})
-    orch._providers._codex_cache_fn = lambda: CodexModelCache("now", list(_FALLBACK_CODEX_MODELS))
+    orch._providers._codex_cache_fn = lambda: CodexModelCache(datetime.now(UTC).isoformat(), list(_FALLBACK_CODEX_MODELS))
     request, _session = await _prepare_normal(orch, key, "continue")
     assert (request.provider_override, request.model_override) == ("codex", "gpt-previous")
     assert request.resume_session == "resume-me"
@@ -492,7 +494,7 @@ async def test_context_warning_localized_in_every_locale(orch: object) -> None:
     key = SessionKey.telegram(111, 1, 111)
     await orch._sessions.resolve_session(key, provider="codex", model="gpt-test")
     observer = MagicMock()
-    observer.get_cache.return_value = CodexModelCache("now", [model("gpt-test")])
+    observer.get_cache.return_value = CodexModelCache(datetime.now(UTC).isoformat(), [model("gpt-test")])
     orch._observers.codex_cache_obs = observer
     try:
         for lang in LANGUAGES:
@@ -517,7 +519,7 @@ async def test_stale_context_reconciles_on_task_resume_route(orch: object) -> No
     await orch._sessions.set_context_choice(key, "800000")
     observer = MagicMock()
     observer.get_cache.return_value = CodexModelCache(
-        "new",
+        datetime.now(UTC).isoformat(),
         [
             CodexModelInfo(
                 "gpt-test",
@@ -548,7 +550,7 @@ def test_explicit_config_pin_is_not_replaced_when_unavailable(orch: object) -> N
     orch._config.provider = "codex"
     orch._config.model = "gpt-pinned"
     orch._providers._available_providers = frozenset({"codex", "claude"})
-    orch._providers._codex_cache_fn = lambda: CodexModelCache("now", [model("gpt-new")])
+    orch._providers._codex_cache_fn = lambda: CodexModelCache(datetime.now(UTC).isoformat(), [model("gpt-new")])
     assert orch.automatic_default_target(SessionKey.telegram(111, 1, 111)) is None
 
 
@@ -562,7 +564,7 @@ async def test_infrastructure_task_does_not_inherit_topic_context(orch: object) 
     key = SessionKey.telegram(111, 7, 111)
     await orch._sessions.set_context_choice(key, "max")
     observer = MagicMock()
-    observer.get_cache.return_value = CodexModelCache("now", [model("gpt-test")])
+    observer.get_cache.return_value = CodexModelCache(datetime.now(UTC).isoformat(), [model("gpt-test")])
     orch._observers.codex_cache_obs = observer
     orch._providers._available_providers = frozenset({"codex"})
     orch._providers._codex_cache_fn = observer.get_cache
@@ -594,7 +596,7 @@ async def test_explicit_pin_never_falls_through_to_new_inventory(
     orch._config.model_policy.router = ModelRouterConfig(enabled=router_enabled)
     orch._providers._available_providers = frozenset({"codex"})
     orch._providers._codex_cache_fn = lambda: CodexModelCache(
-        "live", [model("gpt-new", efforts=("low",))]
+        datetime.now(UTC).isoformat(), [model("gpt-new", efforts=("low",))]
     )
     key = SessionKey.telegram(111, 1, 111)
     with pytest.raises(ValueError, match="Pinned model gpt-pinned is no longer available"):
@@ -616,7 +618,7 @@ async def test_effective_max_refresh_splits_and_persists(orch: object) -> None:
     orch._config.provider = "codex"
     orch._config.model = "provider-default"
     observer = MagicMock()
-    observer.get_cache.return_value = CodexModelCache("old", [model("gpt-test", default=True)])
+    observer.get_cache.return_value = CodexModelCache(datetime.now(UTC).isoformat(), [model("gpt-test", default=True)])
     orch._observers.codex_cache_obs = observer
     orch._providers._available_providers = frozenset({"codex"})
     orch._providers._codex_cache_fn = observer.get_cache
@@ -628,7 +630,7 @@ async def test_effective_max_refresh_splits_and_persists(orch: object) -> None:
     session.session_id = "old-codex-id"
     await orch._sessions.update_session(session)
     observer.get_cache.return_value = CodexModelCache(
-        "new",
+        datetime.now(UTC).isoformat(),
         [
             CodexModelInfo(
                 "gpt-test",
@@ -715,7 +717,7 @@ async def test_manual_topic_pin_before_first_turn_survives_disappearance(orch: o
     key = SessionKey.telegram(111, 7, 111)
     observer = MagicMock()
     observer.get_cache.return_value = CodexModelCache(
-        "live", [model("gpt-manual"), model("gpt-new", default=True)]
+        datetime.now(UTC).isoformat(), [model("gpt-manual"), model("gpt-new", default=True)]
     )
     orch._observers.codex_cache_obs = observer
     orch._providers._available_providers = frozenset({"codex"})
@@ -730,7 +732,7 @@ async def test_manual_topic_pin_before_first_turn_survives_disappearance(orch: o
     assert saved is not None
     saved.session_id = "manual-history"
     await orch._sessions.update_session(saved)
-    observer.get_cache.return_value = CodexModelCache("new", [model("gpt-new", default=True)])
+    observer.get_cache.return_value = CodexModelCache(datetime.now(UTC).isoformat(), [model("gpt-new", default=True)])
     execute = AsyncMock()
     object.__setattr__(orch._cli_service, "execute", execute)
     unavailable = await normal(orch, key, "continue")
@@ -746,7 +748,7 @@ async def test_manual_topic_pin_before_first_turn_survives_disappearance(orch: o
     assert retry.model_override == "gpt-manual"
     assert retry.resume_session == "manual-history"
     observer.get_cache.return_value = CodexModelCache(
-        "again", [model("gpt-manual"), model("gpt-new", default=True)]
+        datetime.now(UTC).isoformat(), [model("gpt-manual"), model("gpt-new", default=True)]
     )
     resumed, _ = await _prepare_normal(orch, key, "resumed")
     assert resumed.model_override == "gpt-manual"
@@ -787,7 +789,7 @@ async def test_manual_origin_survives_restart_and_config_reload(orch: object) ->
     key = SessionKey.telegram(111, 7, 111)
     observer = MagicMock()
     observer.get_cache.return_value = CodexModelCache(
-        "live", [model("gpt-manual"), model("gpt-new", default=True)]
+        datetime.now(UTC).isoformat(), [model("gpt-manual"), model("gpt-new", default=True)]
     )
     orch._observers.codex_cache_obs = observer
     orch._providers._available_providers = frozenset({"codex"})
@@ -811,7 +813,7 @@ async def test_config_reload_explicit_missing_pin_is_localized(orch: object) -> 
     orch._config.model = "provider-default"
     key = SessionKey.telegram(111, 7, 111)
     observer = MagicMock()
-    observer.get_cache.return_value = CodexModelCache("live", [model("gpt-new", default=True)])
+    observer.get_cache.return_value = CodexModelCache(datetime.now(UTC).isoformat(), [model("gpt-new", default=True)])
     orch._observers.codex_cache_obs = observer
     orch._providers._available_providers = frozenset({"codex"})
     orch._providers._codex_cache_fn = observer.get_cache
@@ -836,7 +838,7 @@ async def test_manual_pin_policy_denial_does_not_substitute_router_candidate(orc
     key = SessionKey.telegram(111, 7, 111)
     observer = MagicMock()
     observer.get_cache.return_value = CodexModelCache(
-        "live", [model("gpt-manual"), model("gpt-new", default=True)]
+        datetime.now(UTC).isoformat(), [model("gpt-manual"), model("gpt-new", default=True)]
     )
     orch._observers.codex_cache_obs = observer
     orch._providers._available_providers = frozenset({"codex"})
@@ -869,7 +871,7 @@ async def test_router_target_records_policy_origin_and_stays_pinned(orch: object
     key = SessionKey.telegram(111, 7, 111)
     observer = MagicMock()
     observer.get_cache.return_value = CodexModelCache(
-        "live", [model("gpt-policy", default=True, efforts=("low",))]
+        datetime.now(UTC).isoformat(), [model("gpt-policy", default=True, efforts=("low",))]
     )
     orch._observers.codex_cache_obs = observer
     orch._providers._available_providers = frozenset({"codex"})
@@ -879,7 +881,7 @@ async def test_router_target_records_policy_origin_and_stays_pinned(orch: object
     saved = await orch._sessions.get_active(key)
     assert saved is not None
     assert saved.model_origin == "policy"
-    observer.get_cache.return_value = CodexModelCache("new", [model("gpt-new", default=True)])
+    observer.get_cache.return_value = CodexModelCache(datetime.now(UTC).isoformat(), [model("gpt-new", default=True)])
     unavailable = await normal(orch, key, "next")
     assert "gpt-policy" in unavailable.text
     assert (await orch._sessions.get_active(key)).model == "gpt-policy"
@@ -911,7 +913,7 @@ async def test_manual_origin_survives_lifecycle_expiry_and_next_turn(
     key = SessionKey.telegram(111, 7, 111)
     observer = MagicMock()
     observer.get_cache.return_value = CodexModelCache(
-        "live", [model("gpt-manual"), model("gpt-new", default=True)]
+        datetime.now(UTC).isoformat(), [model("gpt-manual"), model("gpt-new", default=True)]
     )
     orch._observers.codex_cache_obs = observer
     orch._providers._available_providers = frozenset({"codex"})
@@ -948,12 +950,12 @@ async def test_manual_origin_survives_lifecycle_expiry_and_next_turn(
     await normal(orch, key, "second")
     assert execute.call_args_list[1][0][0].model_override == "gpt-manual"
     assert (await orch._sessions.get_active(key)).model_origin == "manual"
-    observer.get_cache.return_value = CodexModelCache("new", [model("gpt-new", default=True)])
+    observer.get_cache.return_value = CodexModelCache(datetime.now(UTC).isoformat(), [model("gpt-new", default=True)])
     unavailable = await normal(orch, key, "third")
     assert "gpt-manual" in unavailable.text
     assert execute.call_count == 2
     observer.get_cache.return_value = CodexModelCache(
-        "again", [model("gpt-manual"), model("gpt-new", default=True)]
+        datetime.now(UTC).isoformat(), [model("gpt-manual"), model("gpt-new", default=True)]
     )
     from ductor_bot.orchestrator.flows import _prepare_normal
 
@@ -1007,7 +1009,7 @@ async def test_manual_origin_survives_error_and_recovery(orch: object, recover: 
     key = SessionKey.telegram(111, 7, 111)
     observer = MagicMock()
     observer.get_cache.return_value = CodexModelCache(
-        "live", [model("gpt-manual"), model("gpt-new", default=True)]
+        datetime.now(UTC).isoformat(), [model("gpt-manual"), model("gpt-new", default=True)]
     )
     orch._observers.codex_cache_obs = observer
     orch._providers._available_providers = frozenset({"codex"})
@@ -1052,7 +1054,7 @@ async def test_manual_pin_disappearing_during_recovery_preserves_history(orch: o
     key = SessionKey.telegram(111, 7, 111)
     observer = MagicMock()
     observer.get_cache.return_value = CodexModelCache(
-        "live", [model("gpt-manual"), model("gpt-new", default=True)]
+        datetime.now(UTC).isoformat(), [model("gpt-manual"), model("gpt-new", default=True)]
     )
     orch._observers.codex_cache_obs = observer
     orch._providers._available_providers = frozenset({"codex"})
@@ -1067,7 +1069,7 @@ async def test_manual_pin_disappearing_during_recovery_preserves_history(orch: o
     await orch._sessions._save({key.storage_key: session})
 
     async def disappear(_request: object) -> AgentResponse:
-        observer.get_cache.return_value = CodexModelCache("new", [model("gpt-new", default=True)])
+        observer.get_cache.return_value = CodexModelCache(datetime.now(UTC).isoformat(), [model("gpt-new", default=True)])
         return AgentResponse(result="killed", is_error=True, returncode=-9)
 
     execute = AsyncMock(side_effect=disappear)

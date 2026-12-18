@@ -31,6 +31,19 @@ class BaseModelCache(ABC):
     last_updated: str
     models: Any
 
+    discovered: bool
+
+    @property
+    def verified(self) -> bool:
+        """Only a live, recent discovery can establish that a pin disappeared."""
+        if not self.discovered or not self.models or self.models == self._fallback_models():
+            return False
+        try:
+            age = datetime.now(UTC) - datetime.fromisoformat(self.last_updated)
+        except (ValueError, TypeError):
+            return False
+        return timedelta(0) <= age < _CACHE_MAX_AGE
+
     @classmethod
     @abstractmethod
     def _provider_name(cls) -> str:
@@ -161,6 +174,7 @@ class BaseModelCache(ABC):
             return cls(  # type: ignore[call-arg]
                 last_updated=datetime.now(UTC).isoformat(),
                 models=fallback,
+                discovered=False,
             )
 
         # Truly empty — no discovery, no disk cache, no fallback.
@@ -253,6 +267,7 @@ class BaseModelCacheObserver(BaseObserver, ABC):
                         self._model_count(),
                     )
                 except Exception:
+                    self._cache = None
                     logger.exception("%s cache refresh failed, will retry in 60 minutes", name)
         except asyncio.CancelledError:
             logger.debug("%s refresh loop cancelled", obs)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock
@@ -75,7 +77,7 @@ async def test_manual_pin_heartbeat_never_retargets_or_mutates_on_skip(
     orch._config.provider = "codex"
     orch._config.model = "provider-default"
     orch._providers._available_providers = frozenset({"codex"})
-    cache = CodexModelCache("live", [item("gpt-manual"), item("gpt-new", True)])
+    cache = CodexModelCache(datetime.now(UTC).isoformat(), [item("gpt-manual"), item("gpt-new", True)])
     orch._providers._codex_cache_fn = lambda: cache
     key = SessionKey.telegram(1, 7, 1)
     session, _ = await orch._sessions.resolve_session(
@@ -113,7 +115,7 @@ async def test_heartbeat_skips_missing_pin_without_erasing_history(orch: Orchest
     orch._config.model = "provider-default"
     orch._providers._available_providers = frozenset({"codex"})
     new = CodexModelInfo("gpt-new", "new", "", ("low",), "low", True)
-    orch._providers._codex_cache_fn = lambda: CodexModelCache("live", [new])
+    orch._providers._codex_cache_fn = lambda: CodexModelCache(datetime.now(UTC).isoformat(), [new])
     key = SessionKey.telegram(1, 7, 1)
     session, _ = await orch._sessions.resolve_session(
         key, provider="codex", model="gpt-manual", model_origin="manual"
@@ -137,7 +139,7 @@ async def test_heartbeat_skips_missing_pin_without_erasing_history(orch: Orchest
     assert await heartbeat_flow(orch, key) is None
     assert execute.call_count == 1
     orch._providers._codex_cache_fn = lambda: CodexModelCache(
-        "again", [CodexModelInfo("gpt-manual", "manual", "", ("low",), "low", False), new]
+        datetime.now(UTC).isoformat(), [CodexModelInfo("gpt-manual", "manual", "", ("low",), "low", False), new]
     )
     assert await heartbeat_flow(orch, key) is None
     assert execute.call_count == 2
@@ -164,7 +166,7 @@ async def test_manual_pin_heartbeat_alert_updates_only_its_history(
     orch._providers._available_providers = frozenset({"codex"})
     manual = CodexModelInfo("gpt-manual", "manual", "", ("low",), "low", False)
     new = CodexModelInfo("gpt-new", "new", "", ("low",), "low", True)
-    orch._providers._codex_cache_fn = lambda: CodexModelCache("live", [manual, new])
+    orch._providers._codex_cache_fn = lambda: CodexModelCache(datetime.now(UTC).isoformat(), [manual, new])
     key = SessionKey.telegram(1, 7, 1)
     session, _ = await orch._sessions.resolve_session(
         key, provider="codex", model="gpt-manual", model_origin="manual"

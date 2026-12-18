@@ -94,7 +94,8 @@ async def discover_codex_models(*, deadline: float = DISCOVERY_TIMEOUT) -> list[
                 line = line_bytes.decode(errors="replace")
                 lines.append(line)
                 with contextlib.suppress(json.JSONDecodeError):
-                    if json.loads(line).get("id") == 2:
+                    msg = json.loads(line)
+                    if isinstance(msg, dict) and msg.get("id") == 2:
                         break
     except TimeoutError:
         logger.warning("Codex discovery timeout after %.0fs", deadline)
@@ -129,10 +130,19 @@ def _parse_response(raw: str) -> list[CodexModelInfo]:
             msg = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if msg.get("id") != 2:
+        if not isinstance(msg, dict) or msg.get("id") != 2:
             continue
-        data = msg.get("result", {}).get("data", [])
-        return [_parse_model(m) for m in data if isinstance(m, dict)]
+        result = msg.get("result")
+        if msg.get("error") or not isinstance(result, dict) or result.get("nextCursor"):
+            # Never infer retirement from a failed or partial inventory.
+            return []
+        data = result.get("data")
+        if not isinstance(data, list) or not all(
+            isinstance(m, dict) and isinstance(m.get("id"), str) and m["id"].strip()
+            for m in data
+        ):
+            return []
+        return [_parse_model(m) for m in data]
 
     logger.warning("No model/list response found in codex app-server output")
     return []

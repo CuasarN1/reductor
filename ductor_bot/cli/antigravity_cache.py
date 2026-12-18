@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Self
 
 from ductor_bot.cli.antigravity_discovery import discover_antigravity_models
@@ -29,6 +29,8 @@ class AntigravityModelCache(BaseModelCache):
 
     last_updated: str  # ISO 8601 timestamp
     models: tuple[str, ...]
+
+    discovered: bool = field(default=True, compare=False)
 
     @classmethod
     def _provider_name(cls) -> str:
@@ -69,5 +71,6 @@ class AntigravityModelCache(BaseModelCache):
         """Deserialize from JSON."""
         return cls(
             last_updated=data["last_updated"],
+            discovered=False,
             models=tuple(data["models"]),
         )

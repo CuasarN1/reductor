@@ -32,6 +32,8 @@ class SelectedModelTarget:
     model: str
     provider: str
     reasoning_effort: str | None = None
+    # Preferred ID retained while this binding runs on a verified substitute.
+    preferred_model: str = ""
 
 
 def subject_id_for_key(key: SessionKey) -> int | None:

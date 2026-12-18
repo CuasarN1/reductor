@@ -36,7 +36,7 @@ class AntigravityCacheObserver(BaseModelCacheObserver):
         return "Antigravity"
 
     async def _load_cache(self, *, initial: bool) -> AntigravityModelCache:
-        return await AntigravityModelCache.load_or_refresh(self._cache_path, force_refresh=initial)
+        return await AntigravityModelCache.load_or_refresh(self._cache_path, force_refresh=True)
 
     def _model_count(self) -> int:
         return len(self._cache.models) if self._cache else 0

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import asyncio
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -21,7 +23,7 @@ from ductor_bot.workspace.paths import DuctorPaths
 
 
 def _cache(name: str) -> CodexModelCache:
-    return CodexModelCache("live", [CodexModelInfo(name, name, "", ("low",), "low", True)])
+    return CodexModelCache(datetime.now(UTC).isoformat(), [CodexModelInfo(name, name, "", ("low",), "low", True)])
 
 
 def _setup(
@@ -82,7 +84,7 @@ async def test_blank_direct_task_binds_verified_target_before_cli(
     await hub.shutdown()
 
 
-@pytest.mark.parametrize("cache", [None, CodexModelCache("fallback", [])])
+@pytest.mark.parametrize("cache", [None, CodexModelCache(datetime.now(UTC).isoformat(), [])])
 async def test_blank_direct_task_fails_without_verified_inventory(
     workspace: tuple[DuctorPaths, AgentConfig], tmp_path: Path, cache: CodexModelCache | None
 ) -> None:
@@ -123,7 +125,7 @@ async def test_default_change_and_saved_task_precedence_after_restart(
     first_id = hub.submit(_submit())
     await asyncio.sleep(0.1)
     orch._providers._codex_cache_fn = lambda: CodexModelCache(
-        "changed",
+        datetime.now(UTC).isoformat(),
         [
             CodexModelInfo("gpt-old", "old", "", ("low",), "low", False),
             CodexModelInfo("gpt-new", "new", "", ("low",), "low", True),

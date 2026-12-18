@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import asyncio
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -91,7 +93,7 @@ async def test_silent_flush_and_compaction_keep_manual_target_and_skip_missing_p
     orch._providers._available_providers = frozenset({"codex"})
     manual = CodexModelInfo("gpt-manual", "manual", "", ("low",), "low", False)
     new = CodexModelInfo("gpt-new", "new", "", ("low",), "low", True)
-    orch._providers._codex_cache_fn = lambda: CodexModelCache("live", [manual, new])
+    orch._providers._codex_cache_fn = lambda: CodexModelCache(datetime.now(UTC).isoformat(), [manual, new])
     key = SessionKey.telegram(101, 7, 101)
     session, _ = await orch._sessions.resolve_session(
         key, provider="codex", model="gpt-manual", model_origin="manual"
@@ -116,7 +118,7 @@ async def test_silent_flush_and_compaction_keep_manual_target_and_skip_missing_p
         request = call[0][0]
         assert (request.provider_override, request.model_override) == ("codex", "gpt-manual")
         assert request.resume_session == "manual-history"
-    orch._providers._codex_cache_fn = lambda: CodexModelCache("new", [new])
+    orch._providers._codex_cache_fn = lambda: CodexModelCache(datetime.now(UTC).isoformat(), [new])
     await flusher.flush(key, session)
     await flusher.compact(key, session)
     assert cli.execute.await_count == 2

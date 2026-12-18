@@ -23,7 +23,7 @@ class CodexCacheObserver(BaseModelCacheObserver):
         return "Codex"
 
     async def _load_cache(self, *, initial: bool) -> CodexModelCache:
-        return await CodexModelCache.load_or_refresh(self._cache_path, force_refresh=initial)
+        return await CodexModelCache.load_or_refresh(self._cache_path, force_refresh=True)
 
     def _model_count(self) -> int:
         return len(self._cache.models) if self._cache else 0

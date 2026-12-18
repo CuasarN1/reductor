@@ -51,7 +51,7 @@ def _resolve_auto_model(provider: str, codex_cache: CodexModelCache | None) -> s
     if provider == "gemini":
         return "auto"
     if provider == "codex":
-        if codex_cache is None or codex_cache.is_hardcoded_fallback:
+        if codex_cache is None or not codex_cache.verified or codex_cache.is_hardcoded_fallback:
             raise DuctorError("No verified Codex model inventory for automatic selection")
         preferred = next((m.id for m in codex_cache.models if m.is_default), None)
         recommended = next((m.id for m in codex_cache.models if m.is_recommended), None)

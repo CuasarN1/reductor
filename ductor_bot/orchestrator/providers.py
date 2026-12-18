@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from ductor_bot.cli.auth import AuthResult, AuthStatus
     from ductor_bot.cli.codex_cache import CodexModelCache
     from ductor_bot.cli.codex_cache_observer import CodexCacheObserver
+    from ductor_bot.cli.gemini_cache import GeminiModelCache
     from ductor_bot.cli.service import CLIService
     from ductor_bot.config import AgentConfig
     from ductor_bot.model_policy import SelectedModelTarget
@@ -71,6 +72,8 @@ class ProviderManager:
         self._available_providers: frozenset[str] = frozenset()
         self._gemini_api_key_mode: bool | None = None
         self._codex_cache_fn = codex_cache_fn
+        self.gemini_cache_fn: Callable[[], GeminiModelCache | None] | None = None
+        self._reported: dict[tuple[str, str, str], str] = {}
         self.refresh_known_model_ids()
 
     # -- Public properties ----------------------------------------------------
@@ -199,12 +202,85 @@ class ProviderManager:
 
     def has_verified_inventory(self, provider: str) -> bool:
         """Whether model absence is meaningful for this provider right now."""
+        if provider not in self._available_providers:
+            return False
         if provider == "codex":
             cache = self._codex_cache_fn() if self._codex_cache_fn else None
-            return (
-                cache is not None and cache.is_hardcoded_fallback is not True and bool(cache.models)
-            )
-        return provider in self._available_providers
+            return bool(cache and cache.verified and cache.is_hardcoded_fallback is not True)
+        if provider == "gemini":
+            gemini = self.gemini_cache_fn() if self.gemini_cache_fn else None
+            return bool(gemini and gemini.verified)
+        # Claude aliases and agy's mixed settings/static list cannot prove absence.
+        return False
+
+    def _report_replacement(self, role: str, provider: str, old: str, new: str) -> None:
+        key = (role, provider, old)
+        if self._reported.get(key) == new:
+            return
+        if len(self._reported) >= 256:
+            self._reported.pop(next(iter(self._reported)))
+        self._reported[key] = new
+        logger.warning("Model replacement role=%s provider=%s previous=%s selected=%s",
+                       role, provider, old, new)
+
+    def resolve_preference(
+        self, target: SelectedModelTarget, user_id: int | None,
+    ) -> SelectedModelTarget:
+        """Resolve an execution preference without changing its authorization or provider.
+
+        Pinned calls can carry provider-specific permissions, tools, context or CLI
+        flags. No pinned execution contract currently declares them portable.
+        """
+        from ductor_bot.i18n import t
+        from ductor_bot.model_policy import (
+            SelectedModelTarget, filter_allowed_reasoning_efforts, is_model_allowed,
+            model_denied_text,
+        )
+        from ductor_bot.session.manager import PinnedModelUnavailableError
+
+        provider = target.provider
+        preferred = target.preferred_model or target.model
+        if not is_model_allowed(self._config, user_id, preferred, provider=provider):
+            raise ValueError(model_denied_text(preferred))
+        if not self.has_verified_inventory(provider):
+            return target
+        available = {item.model: item for item in self.available_models()
+                     if item.provider == provider and self.models.provider_for(item.model) == provider}
+        if preferred in available:
+            self._reported.pop(("execution", provider, preferred), None)
+            ordered = [preferred]
+        else:
+            ordered = [target.model, *self.preferred_models(provider), *sorted(available)]
+        for model in ordered:
+            item = available.get(model)
+            if not item or not is_model_allowed(self._config, user_id, model, provider=provider):
+                continue
+            effort = None
+            if provider == "codex":
+                allowed = filter_allowed_reasoning_efforts(
+                    self._config, user_id, item.reasoning_efforts
+                )
+                if not allowed:
+                    continue
+                desired = target.reasoning_effort or self._config.reasoning_effort
+                effort = desired if desired in allowed else allowed[0]
+            if model != preferred:
+                self._report_replacement("execution", provider, preferred, model)
+            return SelectedModelTarget(model, provider, effort, preferred if model != preferred else "")
+        raise PinnedModelUnavailableError(t("model.pinned_unavailable", model=preferred))
+
+    def preferred_models(self, provider: str) -> list[str]:
+        if provider == "codex":
+            cache = self._codex_cache_fn() if self._codex_cache_fn else None
+            if cache and self.has_verified_inventory(provider):
+                return [
+                    *sorted(m.id for m in cache.models if m.is_default),
+                    *sorted(m.id for m in cache.models if m.is_recommended),
+                ]
+            return []
+        if provider == "gemini":
+            return ["auto"]
+        return [self.default_model_for_provider(provider)]
 
     def is_available_model(self, provider: str, model: str) -> bool:
         """Return whether an authenticated provider exposes *model* locally."""
@@ -231,7 +307,7 @@ class ProviderManager:
                 continue
             if provider == "codex":
                 codex = self._codex_cache_fn() if self._codex_cache_fn else None
-                if codex is not None and codex.is_hardcoded_fallback is not True:
+                if codex is not None and self.has_verified_inventory(provider):
                     result.extend(
                         AvailableModel(
                             provider,
@@ -243,7 +319,8 @@ class ProviderManager:
                     )
                 continue
             if provider == "gemini":
-                discovered = get_gemini_models()
+                gemini = self.gemini_cache_fn() if self.gemini_cache_fn else None
+                discovered = frozenset(gemini.models) if gemini and gemini.verified else frozenset()
                 aliases = ("auto", "pro", "flash", "flash-lite")
                 models = tuple(dict.fromkeys([*aliases, *sorted(discovered)]))
                 result.extend(AvailableModel(provider, model) for model in models)
@@ -262,15 +339,8 @@ class ProviderManager:
                 else "sonnet"
             )
         if provider == "codex":
-            codex = self._codex_cache_fn() if self._codex_cache_fn else None
-            if codex and codex.is_hardcoded_fallback is not True:
-                for m in codex.models:
-                    if m.is_default:
-                        return m.id
-                for m in codex.models:
-                    if m.is_recommended:
-                        return m.id
-            return ""
+            preferred = self.preferred_models(provider)
+            return preferred[0] if preferred else ""
         if provider == "gemini":
             return ""
         if provider == "antigravity":
@@ -285,7 +355,7 @@ class ProviderManager:
 
         if provider == "codex":
             cache = self._codex_cache_fn() if self._codex_cache_fn else None
-            if cache is None or cache.is_hardcoded_fallback is True:
+            if cache is None or not self.has_verified_inventory(provider):
                 return None
         available = [item for item in self.available_models() if item.provider == provider]
         if not available:
@@ -294,7 +364,10 @@ class ProviderManager:
         preferred = [*candidates]
         if legacy_pin != AUTO_MODEL_SELECTOR:
             preferred.append(legacy_pin)
-        preferred.append(self.default_model_for_provider(provider))
+        if (legacy_pin != AUTO_MODEL_SELECTOR and legacy_pin not in by_id
+            and not self.has_verified_inventory(provider) and not candidates):
+            return None
+        preferred.extend(self.preferred_models(provider))
         preferred.extend(sorted(by_id))
         for model in preferred:
             item = by_id.get(model)
@@ -307,12 +380,8 @@ class ProviderManager:
                 chosen_effort = (
                     effort if effort in item.reasoning_efforts else item.reasoning_efforts[0]
                 )
-            logger.info(
-                "Router target resolved provider=%s model=%s effort=%s",
-                provider,
-                model,
-                chosen_effort,
-            )
+            if legacy_pin != AUTO_MODEL_SELECTOR and legacy_pin not in by_id:
+                self._report_replacement("router", provider, legacy_pin, model)
             return SelectedModelTarget(model, provider, chosen_effort)
         return None
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -24,7 +26,7 @@ def _auto_codex(orch: Orchestrator) -> None:
     orch._config.model = "provider-default"
     orch._providers._available_providers = frozenset({"codex"})
     orch._providers._codex_cache_fn = lambda: CodexModelCache(
-        "live", [CodexModelInfo("gpt-new", "new", "", ("low",), "low", True)]
+        datetime.now(UTC).isoformat(), [CodexModelInfo("gpt-new", "new", "", ("low",), "low", True)]
     )
 
 
@@ -284,7 +286,7 @@ async def test_interagent_stale_retry_keeps_saved_target_across_default_change(
     async def stale_then_fresh(_request: object) -> CLIResponse:
         if orch_ia._cli_service.execute.await_count == 1:
             orch_ia._providers._codex_cache_fn = lambda: CodexModelCache(
-                "changed", [CodexModelInfo("gpt-new", "new", "", ("low",), "low", False), later]
+                datetime.now(UTC).isoformat(), [CodexModelInfo("gpt-new", "new", "", ("low",), "low", False), later]
             )
             return CLIResponse(
                 result="No conversation found with session ID: sess-001", is_error=True
@@ -312,7 +314,7 @@ async def test_interagent_verified_missing_pin_preserves_named_history(
     _auto_codex(orch_ia)
     await orch_ia.handle_interagent_message("main", "first")
     orch_ia._providers._codex_cache_fn = lambda: CodexModelCache(
-        "changed", [CodexModelInfo("gpt-later", "later", "", ("low",), "low", True)]
+        datetime.now(UTC).isoformat(), [CodexModelInfo("gpt-later", "later", "", ("low",), "low", True)]
     )
     execute = AsyncMock()
     orch_ia._cli_service.execute = execute
@@ -344,7 +346,7 @@ async def test_interagent_disappearance_before_stale_retry_preserves_history(
 
     async def disappear(_request: object) -> CLIResponse:
         orch_ia._providers._codex_cache_fn = lambda: CodexModelCache(
-            "changed", [CodexModelInfo("gpt-other", "other", "", ("low",), "low", True)]
+            datetime.now(UTC).isoformat(), [CodexModelInfo("gpt-other", "other", "", ("low",), "low", True)]
         )
         return CLIResponse(result="No conversation found with session ID: sess-001", is_error=True)
 

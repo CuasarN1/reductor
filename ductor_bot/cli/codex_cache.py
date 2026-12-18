@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Self
 
 from ductor_bot.cli.codex_discovery import CodexModelInfo, discover_codex_models
@@ -51,6 +51,8 @@ class CodexModelCache(BaseModelCache):
 
     last_updated: str  # ISO 8601 timestamp
     models: list[CodexModelInfo]
+
+    discovered: bool = field(default=True, compare=False)
 
     @classmethod
     def _provider_name(cls) -> str:
@@ -137,5 +139,6 @@ class CodexModelCache(BaseModelCache):
 
         return cls(
             last_updated=data["last_updated"],
+            discovered=False,
             models=models,
         )

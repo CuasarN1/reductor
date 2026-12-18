@@ -34,6 +34,8 @@ from ductor_bot.model_policy import (
     filter_allowed_reasoning_efforts,
     is_model_allowed,
     is_model_policy_admin,
+    is_reasoning_effort_allowed,
+    reasoning_denied_text,
     model_denied_text,
     model_policy_admin_user_ids,
     model_switch_denied_text,
@@ -201,6 +203,14 @@ class Orchestrator:
         self._cron_manager = CronManager(jobs_path=paths.cron_jobs_path)
         self._webhook_manager = WebhookManager(hooks_path=paths.webhooks_path)
         self._observers = ObserverManager(config, paths)
+        self._providers._codex_cache_fn = lambda: (
+            self._observers.codex_cache_obs.get_cache()
+            if self._observers.codex_cache_obs else self._observers.codex_cache
+        )
+        self._providers.gemini_cache_fn = lambda: (
+            self._observers.gemini_cache_obs.get_cache()
+            if self._observers.gemini_cache_obs else None
+        )
 
         async def _heartbeat_handler(
             chat_id: int,
@@ -495,7 +505,10 @@ class Orchestrator:
         available = self._providers.available_models()
         by_model = {(item.provider, item.model): item for item in available}
         if configured == AUTO_MODEL_SELECTOR:
-            preferred = [(provider, self.default_model_for_provider(provider)), *sorted(by_model)]
+            preferred = [
+                *((provider, name) for name in self._providers.preferred_models(provider)),
+                *sorted(by_model, key=lambda pair: (pair[0] != provider, pair)),
+            ]
         else:
             preferred = [(self.models.provider_for(configured), configured)]
         for pair in preferred:
@@ -540,31 +553,11 @@ class Orchestrator:
                 self._config.model, self.models.provider_for(self._config.model)
             )
         if pinned is not None:
-            if self._providers.has_verified_inventory(
-                pinned.provider
-            ) and not self._providers.is_available_model(pinned.provider, pinned.model):
-                raise ValueError(
-                    f"Pinned model {pinned.model} is no longer available; choose another model"
-                )
-            if session_target is None:
-                denial = request_policy_denial(
-                    self._config,
-                    user_id,
-                    pinned.model,
-                    provider=pinned.provider,
-                    reasoning_effort=pinned.reasoning_effort or self._config.reasoning_effort,
-                )
-                if denial:
-                    raise ValueError(denial)
-                return pinned
-        if session_target is not None and not self._providers.has_verified_inventory(
-            session_target.provider
-        ):
-            logger.warning(
-                "Pinned provider inventory unavailable provider=%s; preserving session target",
-                session_target.provider,
-            )
-            return session_target
+            resolved = self._providers.resolve_preference(pinned, user_id)
+            if (session_target is None or resolved.model != pinned.model
+                or resolved.preferred_model or not self._providers.has_verified_inventory(pinned.provider)):
+                return resolved
+            session_target = resolved
         fallback = session_target
         if fallback is None:
             fallback = select_heuristic_model_target(
@@ -650,9 +643,11 @@ class Orchestrator:
             user_id=key.user_id,
             transport=key.transport,
         )
-        return selected or fallback
+        # Discovery can change while the stateless classifier is running.
+        choice = selected or fallback
+        return self._providers.resolve_preference(choice, user_id) if choice else None
 
-    async def resolve_policy_execution_target(  # noqa: C901, PLR0912, PLR0913
+    async def resolve_policy_execution_target(  # noqa: PLR0913
         self,
         key: SessionKey,
         prompt: str,
@@ -668,8 +663,8 @@ class Orchestrator:
         Explicit infrastructure pins (cron configuration, persisted sessions,
         or an agent's task-tool choice) skip classification but still pass the
         model/reasoning allowlists.  Unpinned work is classified exactly once.
-        Resume callers provide ``session_target`` so provider/model context is
-        immutable while the router may choose a cheaper safe Codex effort.
+        Resume callers provide ``session_target``. Only a verified retirement
+        or restoration can change a saved model.
         """
         user_id = subject_id_for_key(key)
         has_explicit_target = bool(provider_override or model_override)
@@ -681,95 +676,34 @@ class Orchestrator:
         ):
             raise ValueError(model_switch_denied_text())
 
-        selected: SelectedModelTarget | None
+        if reasoning_effort_override and not is_reasoning_effort_allowed(
+            self._config, user_id, reasoning_effort_override
+        ):
+            raise ValueError(reasoning_denied_text(reasoning_effort_override))
+        pinned = session_target
         if has_explicit_target:
-            if provider_override:
-                provider = provider_override
-                model = model_override or self.default_model_for_provider(provider)
-            else:
-                assert model_override is not None
-                model = model_override
-                provider = self.models.provider_for(model)
-            selected = SelectedModelTarget(
-                model=model,
-                provider=provider,
-                reasoning_effort=(
-                    reasoning_effort_override or self._config.reasoning_effort
-                    if provider == "codex"
-                    else None
-                ),
+            model = model_override or AUTO_MODEL_SELECTOR
+            provider = provider_override or (
+                self._config.provider if model == AUTO_MODEL_SELECTOR else self.models.provider_for(model)
             )
-            if provider == "codex" and reasoning_effort_override is None:
-                tuned = await self.select_execution_target(
-                    key,
-                    prompt,
-                    session_target=selected,
+            if model == AUTO_MODEL_SELECTOR:
+                model = self.default_model_for_provider(provider) or next(
+                    iter(sorted(i.model for i in self._providers.available_models() if i.provider == provider)), ""
                 )
-                selected = tuned or selected
+            if not model or self.models.provider_for(model) != provider:
+                raise ValueError(t("model.pinned_unavailable", model=model or provider))
+            pinned = SelectedModelTarget(model, provider, reasoning_effort_override)
+
+        if pinned and (reasoning_effort_override or pinned.provider != "codex"):
+            selected = self._providers.resolve_preference(pinned, user_id)
         else:
-            selected = await self.select_execution_target(
-                key,
-                prompt,
-                session_target=session_target,
-            )
-            if selected is None:
-                selected = session_target
-            if selected is None:
-                model, provider = self.resolve_runtime_target(self._config.model)
-                selected = SelectedModelTarget(
-                    model=model,
-                    provider=provider,
-                    reasoning_effort=(
-                        self._config.reasoning_effort if provider == "codex" else None
-                    ),
-                )
-            if reasoning_effort_override and selected.provider == "codex":
-                selected = SelectedModelTarget(
-                    model=selected.model,
-                    provider=selected.provider,
-                    reasoning_effort=reasoning_effort_override,
-                )
-
-        if (
-            (session_target is not None or has_explicit_target)
-            and selected.provider == "codex"
-            and reasoning_effort_override is None
-        ):
-            inventory = next(
-                (
-                    item
-                    for item in self._providers.available_models()
-                    if item.provider == selected.provider and item.model == selected.model
-                ),
-                None,
-            )
-            supported = (
-                inventory.reasoning_efforts
-                if inventory is not None and inventory.reasoning_efforts
-                else ("low", "medium", "high", "xhigh")
-            )
-            allowed_efforts = filter_allowed_reasoning_efforts(
-                self._config,
-                user_id,
-                supported,
-            )
-            desired_effort = selected.reasoning_effort or self._config.reasoning_effort
-            if allowed_efforts and desired_effort not in allowed_efforts:
-                selected = SelectedModelTarget(
-                    model=selected.model,
-                    provider=selected.provider,
-                    reasoning_effort=allowed_efforts[0],
-                )
-
-        if (
-            session_target is not None
-            and self._providers.available_models()
-            and not (
-                self._providers.is_available_model(session_target.provider, session_target.model)
-            )
-        ):
-            raise ValueError(
-                f"Pinned model {session_target.model} is no longer available; start a new session"
+            selected = await self.select_execution_target(key, prompt, session_target=pinned)
+        if selected is None or not selected.model or selected.model == AUTO_MODEL_SELECTOR:
+            raise ValueError(t("model.pinned_unavailable", model=self._config.model))
+        if selected.provider == "codex" and reasoning_effort_override:
+            selected = self._providers.resolve_preference(
+                SelectedModelTarget(selected.model, selected.provider, reasoning_effort_override,
+                                    selected.preferred_model), user_id
             )
 
         denial = request_policy_denial(
@@ -860,7 +794,7 @@ class Orchestrator:
     async def _handle_message_impl(self, dispatch: _MessageDispatch) -> OrchestratorResult:
         self._process_registry.clear_abort(dispatch.key.chat_id)
         self._process_registry.clear_topic_abort(dispatch.key.chat_id, dispatch.key.topic_id)
-        logger.info("Message received text=%s", dispatch.cmd[:80])
+        logger.info("Message received chars=%d", len(dispatch.text))
 
         patterns = detect_suspicious_patterns(dispatch.text)
         if patterns:
@@ -911,6 +845,13 @@ class Orchestrator:
         codex_cache = self._providers._codex_cache_fn() if self._providers._codex_cache_fn else None
         if codex_cache is not None:
             known_ids = known_ids | frozenset(m.id for m in codex_cache.models)
+        # A saved or configured ID remains a directive after retirement. Do not
+        # reinterpret arbitrary mentions or prompt text as retirement signals.
+        if dispatch.text.lstrip().startswith("@"):
+            active = await self._sessions.get_active(dispatch.key)
+            known_ids = known_ids | {self._config.model}
+            if active:
+                known_ids = known_ids | {active.model, active.preferred_model}
         directives = parse_directives(dispatch.text, known_ids)
 
         # Check if a leading @directive matches a named session
