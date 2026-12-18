@@ -341,10 +341,9 @@ class CLIService:
                         result_event = result
             except asyncio.CancelledError:
                 raise
-            except (OSError, RuntimeError, ValueError, UnicodeDecodeError):
-                logger.exception(
-                    "Stream error label=%s, falling back",
-                    request.process_label,
+            except (OSError, RuntimeError, ValueError, UnicodeDecodeError) as exc:
+                logger.warning(
+                    "Stream error label=%s type=%s", request.process_label, type(exc).__name__
                 )
                 stream_error = True
 
@@ -417,6 +416,8 @@ class CLIService:
         result: _StreamAttemptResult,
     ) -> bool:
         """Retry only safe transient Codex stream failures."""
+        if request.preferred_model:
+            return False
         if provider != "codex" or attempt >= _CODEX_TRANSIENT_STREAM_MAX_ATTEMPTS:
             return False
         if self._request_was_aborted(request):
@@ -454,6 +455,13 @@ class CLIService:
             )
             return AgentResponse(result=accumulated_text, session_id=init_session_id)
 
+        if request.preferred_model:
+            from ductor_bot.i18n import t
+
+            # A disconnected stream is not evidence that no work started.
+            return AgentResponse(
+                result=t("recovery.interrupted_body"), is_error=True, session_id=init_session_id
+            )
         logger.warning(
             "Streaming failed error=%s accumulated=%d chars, retrying non-streaming",
             stream_error,
@@ -539,13 +547,17 @@ class CLIService:
             and request.model_selection_origin == "user"
         ):
             return model_switch_denied_text()
-        return request_policy_denial_for_policy(
-            self._config.model_policy,
-            user_id,
-            model,
-            provider=provider,
-            reasoning_effort=request.reasoning_effort_override or self._config.reasoning_effort,
-        )
+        targets = (request.preferred_model, model) if request.preferred_model else (model,)
+        for candidate in targets:
+            if denial := request_policy_denial_for_policy(
+                self._config.model_policy,
+                user_id,
+                candidate,
+                provider=provider,
+                reasoning_effort=request.reasoning_effort_override or self._config.reasoning_effort,
+            ):
+                return denial
+        return None
 
     def _log_call(self, request: AgentRequest, response: AgentResponse, elapsed_ms: float) -> None:
         status = "error" if response.is_error else "ok"

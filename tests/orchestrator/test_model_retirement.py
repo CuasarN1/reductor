@@ -425,3 +425,13 @@ async def test_failed_named_binding_does_not_launch_or_forget_identity(
     ]:
         stored = registry.get(KEY.chat_id, ns.name)
         assert (stored.model, stored.session_id) == (OLD, "prior")
+
+
+async def test_deferred_replacement_requires_live_inventory_at_launch(
+    retired: Orchestrator,
+) -> None:
+    routed = await retired.route_task_overrides(KEY, "check", TaskOverrides(model=OLD))
+    assert routed.bind is not None
+    retired._observers.codex_cache_obs.get_cache.return_value = None
+    with pytest.raises(ValueError, match="/model"):
+        routed.bind()

@@ -265,6 +265,8 @@ def test_from_task_result_failed() -> None:
     assert env.is_error
     assert env.metadata["error"] == "crash"
     assert "BACKGROUND TASK FAILED" in env.prompt
+    assert "find info about X" not in env.prompt
+    assert "Do not repeat" in env.prompt
     assert "crash" in env.prompt
 
 

@@ -294,9 +294,9 @@ def _build_task_injection_prompt(result: TaskResult) -> str:
             f"Error: {result.error}\n"
             f"Provider: {result.provider}/{result.model} | "
             f"Duration: {result.elapsed_seconds:.0f}s\n\n"
-            f"Original task: {result.original_prompt}\n\n"
-            f"Inform the user that the background task '{result.name}' failed "
-            f"and suggest next steps."
+            f"Inform the user that the background task '{result.name}' failed. "
+            "Do not repeat the task. Verify completed actions and external effects "
+            "before suggesting a safe follow-up."
         )
     return (
         f"[BACKGROUND TASK COMPLETED: task_id='{task_id}' name='{result.name}']\n"

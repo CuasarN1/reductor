@@ -86,6 +86,8 @@ class AgentRequest:
     timeout_seconds: float | None = None
     timeout_controller: TimeoutController | None = None
     model_notice: str = ""
+    # A replacement must remain authorized for the original preference too.
+    preferred_model: str = ""
 
 
 @dataclass(frozen=True, slots=True)

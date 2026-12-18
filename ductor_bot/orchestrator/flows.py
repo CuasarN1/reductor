@@ -220,6 +220,7 @@ async def _prepare_normal(  # noqa: C901, PLR0912
     timeout_secs = resolve_timeout(orch._config, "normal")
     request = AgentRequest(
         prompt=prompt,
+        preferred_model=selected.preferred_model,
         model_notice=(
             t("model.replaced", old=selected.preferred_model, new=req_model)
             if selected.preferred_model
@@ -910,6 +911,7 @@ async def named_session_flow(  # noqa: PLR0911
     request = AgentRequest(
         prompt=text,
         model_override=ns.model,
+        preferred_model=ns.preferred_model,
         provider_override=ns.provider,
         reasoning_effort_override=ns.reasoning_effort or None,
         context_window_override=ns.context_window,
@@ -975,6 +977,7 @@ async def named_session_streaming(  # noqa: C901, PLR0911
     request = AgentRequest(
         prompt=text,
         model_override=ns.model,
+        preferred_model=ns.preferred_model,
         provider_override=ns.provider,
         reasoning_effort_override=ns.reasoning_effort or None,
         context_window_override=ns.context_window,
@@ -1081,6 +1084,7 @@ async def heartbeat_flow(
     request = AgentRequest(
         prompt=effective_prompt,
         model_override=current.target.model,
+        preferred_model=current.target.preferred_model,
         provider_override=current.target.provider,
         reasoning_effort_override=current.target.reasoning_effort,
         context_window_override=current.window,

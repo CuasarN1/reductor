@@ -475,6 +475,10 @@ class Orchestrator:
         def bind() -> TaskExecutionConfig:
             # The dependency queue can outlive a cache refresh or policy reload.
             user_id = subject_id_for_key(key)
+            if selected.preferred_model and not self._providers.has_verified_inventory(
+                selected.provider
+            ):
+                raise ValueError(t("model.pinned_unavailable", model=selected.preferred_model))
             current = self._providers.resolve_preference(selected, user_id)
             denial = request_policy_denial(
                 self._config,
@@ -1212,6 +1216,7 @@ class Orchestrator:
             inherit_topic_context=True,
             provider_override=selected.provider,
             model_override=selected.model,
+            preferred_model=selected.preferred_model,
         )
         task_id = self._observers.background.submit(sub, None)
         return task_id, ns.name
@@ -1265,6 +1270,7 @@ class Orchestrator:
             resume_session_id=ns.session_id,
             provider_override=ns.provider,
             model_override=ns.model,
+            preferred_model=ns.preferred_model,
         )
         return self._observers.background.submit(sub, None)
 

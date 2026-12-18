@@ -135,8 +135,8 @@ class BaseModelCache(ABC):
             models = await cls._discover()
             model_count = len(models) if isinstance(models, Sequence) else 0
             logger.info("Discovered %d %s models", model_count, name)
-        except Exception:
-            logger.exception("Failed to discover %s models", name)
+        except Exception as exc:
+            logger.warning("Failed to discover %s models type=%s", name, type(exc).__name__)
             models = cls._empty_models()
 
         # Discovery returned real models — persist and return.
@@ -266,9 +266,9 @@ class BaseModelCacheObserver(BaseObserver, ABC):
                         name,
                         self._model_count(),
                     )
-                except Exception:
+                except Exception as exc:
                     self._cache = None
-                    logger.exception("%s cache refresh failed, will retry in 60 minutes", name)
+                    logger.warning("%s cache refresh failed type=%s", name, type(exc).__name__)
         except asyncio.CancelledError:
             logger.debug("%s refresh loop cancelled", obs)
             raise

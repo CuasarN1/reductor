@@ -158,6 +158,7 @@ class MemoryFlusher:
                 request = AgentRequest(
                     prompt=apply_memory_scope_to_prompt(self._config.flush_prompt, memory_path),
                     model_override=current.target.model,
+                    preferred_model=current.target.preferred_model,
                     provider_override=current.target.provider,
                     reasoning_effort_override=current.target.reasoning_effort,
                     context_window_override=current.window,
@@ -172,7 +173,7 @@ class MemoryFlusher:
                 logger.info("Memory flush firing chat=%d session=%s", key.chat_id, session_id[:8])
                 await self._cli.execute(request)
         except (CLIError, RuntimeError, OSError) as exc:
-            logger.warning("Memory flush failed chat=%d: %s", key.chat_id, exc)
+            logger.warning("Memory flush failed chat=%d type=%s", key.chat_id, type(exc).__name__)
         finally:
             self._last_flushed[key] = time.monotonic()
             self._boundary_seen.discard(key)
@@ -202,6 +203,7 @@ class MemoryFlusher:
                 request = AgentRequest(
                     prompt=prompt,
                     model_override=current.target.model,
+                    preferred_model=current.target.preferred_model,
                     provider_override=current.target.provider,
                     reasoning_effort_override=current.target.reasoning_effort,
                     context_window_override=current.window,
@@ -220,7 +222,9 @@ class MemoryFlusher:
                 )
                 await self._cli.execute(request)
         except (CLIError, RuntimeError, OSError) as exc:
-            logger.warning("Memory compaction failed chat=%d: %s", key.chat_id, exc)
+            logger.warning(
+                "Memory compaction failed chat=%d type=%s", key.chat_id, type(exc).__name__
+            )
 
     def _render_compact_prompt(self) -> str:
         """Render the compaction prompt, falling back to the default on typo errors.

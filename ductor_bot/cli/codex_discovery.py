@@ -138,7 +138,11 @@ def _parse_response(raw: str) -> list[CodexModelInfo]:
             return []
         data = result.get("data")
         if not isinstance(data, list) or not all(
-            isinstance(m, dict) and isinstance(m.get("id"), str) and m["id"].strip() for m in data
+            isinstance(m, dict)
+            and isinstance(m.get("id"), str)
+            and m["id"]
+            and not any(c.isspace() for c in m["id"])
+            for m in data
         ):
             return []
         return [_parse_model(m) for m in data]

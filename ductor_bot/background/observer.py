@@ -74,6 +74,7 @@ class BackgroundObserver:
             user_id=sub.user_id,
             reasoning_effort=sub.reasoning_effort_override,
             model_selection_origin=sub.model_selection_origin,
+            preferred_model=sub.preferred_model,
             provider=sub.provider_override or (exec_config.provider if exec_config else ""),
             model=sub.model_override or (exec_config.model if exec_config else ""),
             submitted_at=time.monotonic(),
@@ -209,6 +210,7 @@ class BackgroundObserver:
             request = AgentRequest(
                 prompt=bg_task.prompt,
                 model_override=bg_task.model or None,
+                preferred_model=bg_task.preferred_model,
                 provider_override=bg_task.provider or None,
                 reasoning_effort_override=bg_task.reasoning_effort or None,
                 context_window_override=bg_task.context_window,

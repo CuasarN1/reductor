@@ -520,3 +520,53 @@ async def test_stream_callbacks_dispatches_compact_boundary() -> None:
     assert text == ""
     assert result is None
     assert order == ["boundary", "status:None"]
+
+
+async def test_replacement_does_not_bypass_revoked_preference_at_dispatch() -> None:
+    service = _make_service(
+        model_policy=ModelPolicyConfig(
+            enabled=True, default=ModelPolicyRule(allowed_models=["gpt-new"])
+        )
+    )
+    with patch("ductor_bot.cli.service.create_cli") as factory:
+        response = await service.execute(
+            AgentRequest(
+                prompt="work",
+                provider_override="codex",
+                model_override="gpt-new",
+                preferred_model="gpt-retired",
+                model_selection_origin="infrastructure",
+            )
+        )
+    factory.assert_not_called()
+    assert response.is_error
+    assert "gpt-retired" in response.result
+
+
+@pytest.mark.parametrize("event", [True, False])
+async def test_streaming_replacement_does_not_replay_on_disconnect(event: bool) -> None:
+    service = _make_service()
+    attempts = 0
+
+    async def stream(*_args: Any, **_kwargs: Any) -> AsyncGenerator[StreamEvent, None]:
+        nonlocal attempts
+        attempts += 1
+        if event:
+            yield ResultEvent(type="result", is_error=True, result="network error")
+        else:
+            raise OSError("disconnected")
+
+    with patch("ductor_bot.cli.service.create_cli") as factory:
+        factory.return_value.send_streaming = stream
+        response = await service.execute_streaming(
+            AgentRequest(
+                prompt="work",
+                provider_override="codex",
+                model_override="gpt-new",
+                preferred_model="gpt-retired",
+                model_selection_origin="infrastructure",
+            )
+        )
+    factory.return_value.send.assert_not_called()
+    assert attempts == 1
+    assert response.is_error

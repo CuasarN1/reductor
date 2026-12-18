@@ -25,6 +25,7 @@ class BackgroundSubmit:
     model_override: str = ""
     context_window: int | None = None
     inherit_topic_context: bool = False
+    preferred_model: str = ""
 
 
 @dataclass(slots=True)
@@ -44,6 +45,7 @@ class BackgroundTask:
     submitted_at: float
     context_window: int | None = None
     inherit_topic_context: bool = False
+    preferred_model: str = ""
     asyncio_task: asyncio.Task[None] | None = field(default=None, repr=False)
     session_name: str = ""
     resume_session_id: str = ""

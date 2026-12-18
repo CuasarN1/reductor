@@ -93,7 +93,7 @@ async def classify_model_target(  # noqa: PLR0913
     except asyncio.CancelledError:
         raise
     except (OSError, RuntimeError, TypeError, ValueError):
-        logger.warning("Model router call failed; using deterministic fallback", exc_info=True)
+        logger.warning("Model router call failed. Using deterministic fallback")
         return None
     if response.is_error or response.timed_out:
         logger.warning("Model router returned an error; using deterministic fallback")

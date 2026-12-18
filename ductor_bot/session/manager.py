@@ -509,8 +509,10 @@ class SessionManager:
             model_name = model or self._config.model
             existing = sessions.get(key.storage_key)
             origin = _configured_origin(self._config)
+            preference = ""
             if existing and existing.provider == prov and existing.model == model_name:
                 origin = existing.model_origin
+                preference = existing.preferred_model
             new = SessionData(
                 chat_id=key.chat_id,
                 transport=key.transport,
@@ -518,6 +520,8 @@ class SessionManager:
                 provider=prov,
                 model=model_name,
                 model_origin=origin,
+                preferred_model=preference,
+                previous_binding=existing.previous_binding if existing else {},
                 provider_sessions={},
                 context_choices=sessions[key.storage_key].context_choices
                 if key.storage_key in sessions

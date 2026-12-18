@@ -320,9 +320,9 @@ def _discover_models_via_node(models_js: Path) -> frozenset[str]:
         "const mod = await import(pathToFileURL(modelsPath).href);"
         "const valid = mod.VALID_GEMINI_MODELS;"
         "const out = [];"
-        "if (valid && typeof valid[Symbol.iterator] === 'function') {"
+        "if (valid instanceof Set || Array.isArray(valid)) {"
         "for (const model of valid) {"
-        "if (typeof model !== 'string') continue;"
+        "if (typeof model !== 'string' || !model.trim()) {out.length=0; break;}"
         "out.push(model);"
         "}"
         "}"
@@ -345,11 +345,11 @@ def _discover_models_via_node(models_js: Path) -> frozenset[str]:
         raw_models = json.loads(output)
     except json.JSONDecodeError:
         return frozenset()
-    if not isinstance(raw_models, list):
+    if not isinstance(raw_models, list) or not all(
+        isinstance(item, str) and item.strip() for item in raw_models
+    ):
         return frozenset()
-
-    values = {item for item in raw_models if isinstance(item, str)}
-    return frozenset(sorted(values))
+    return frozenset(raw_models)
 
 
 def _find_node_binary() -> str | None:

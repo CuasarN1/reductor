@@ -94,6 +94,7 @@ async def _inject_prompt(  # noqa: PLR0913
         process_label=process_label,
         provider_override=provider,
         model_override=model,
+        preferred_model=selected.preferred_model,
         model_selection_origin="infrastructure",
         resume_session=active.session_id or None if active else None,
         reasoning_effort_override=selected.reasoning_effort,
@@ -238,6 +239,7 @@ def _interagent_request(
         prompt=prompt,
         provider_override=ns.provider,
         model_override=ns.model,
+        preferred_model=ns.preferred_model,
         reasoning_effort_override=ns.reasoning_effort or None,
         model_selection_origin="infrastructure",
         inherit_topic_context=False,
@@ -279,7 +281,7 @@ async def handle_interagent_message(
             orch, sender, new_session=new_session
         )
     except ValueError as exc:
-        logger.warning("Inter-agent target unavailable sender=%s reason=%s", sender, exc)
+        logger.warning("Inter-agent target unavailable sender=%s", sender)
         return str(exc), f"ia-{sender}", ""
 
     prompt = (
@@ -297,7 +299,7 @@ async def handle_interagent_message(
         response = await orch._cli_service.execute(request)
     except Exception:
         ns.status = "idle"
-        logger.exception("Inter-agent message handling failed (from=%s)", sender)
+        logger.warning("Inter-agent message handling failed (from=%s)", sender)
         return (
             f"Error processing inter-agent message from '{sender}'",
             ns.name,
