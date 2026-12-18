@@ -809,7 +809,9 @@ async def test_reset_active_provider_session_delegates(orch: Orchestrator) -> No
     mock_reset = AsyncMock()
     object.__setattr__(orch._sessions, "reset_provider_session", mock_reset)
     await orch.reset_active_provider_session(SessionKey(chat_id=42))
-    mock_reset.assert_awaited_once_with(SessionKey(chat_id=42), provider="claude", model="opus")
+    mock_reset.assert_awaited_once_with(
+        SessionKey(chat_id=42), provider="claude", model="opus", model_origin="configured"
+    )
 
 
 async def test_reset_active_provider_session_uses_config_default_not_active_model(
@@ -828,7 +830,9 @@ async def test_reset_active_provider_session_uses_config_default_not_active_mode
     provider = await orch.reset_active_provider_session(key)
 
     # Config default is "opus" (claude); NOT the active session's "sonnet".
-    mock_reset.assert_awaited_once_with(key, provider="claude", model="opus")
+    mock_reset.assert_awaited_once_with(
+        key, provider="claude", model="opus", model_origin="configured"
+    )
     assert provider == "claude"
 
 

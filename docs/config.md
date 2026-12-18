@@ -836,11 +836,16 @@ generated default: its origin cannot be established safely. No existing explicit
 value is rewritten. This deployment must be switched to `provider-default`
 separately during controlled activation. Gemini's explicit model alias `auto`
 remains valid; it is distinct from the semantic `provider-default` selector.
-An explicit pin is kept while it is available and is never silently replaced
-when unavailable. Existing execution sessions with history retain their model;
-if it disappears and the config uses `provider-default`, the next turn starts
-a new provider session with a policy-approved available model. When inventory
-cannot be read, the prior pinned session is retained; CLI errors surface normally.
+An explicit pin is never silently replaced. Session JSON stores model origin:
+automatic, manual, configured, policy/infrastructure, or conservative legacy.
+`/model <name>` pins the selected model even before its first turn;
+`/model provider-default` explicitly returns that session to automatic mode.
+Legacy concrete session models without origin remain pinned. If a verified
+inventory removes a manual pin, the bot keeps the session/history and asks for
+another `/model` choice. If discovery is unavailable, the pin is attempted.
+Only an automatic session may start a new provider session with a policy-approved
+model after its previous model disappears. Existing explicit configuration values
+and Gemini's `auto` alias retain their explicit meaning.
 Selection logs record the chosen provider/model and router fallback.
 
 The stateless router resolves its model independently for each classification:

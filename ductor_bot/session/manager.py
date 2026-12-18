@@ -10,11 +10,19 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from ductor_bot.config import AgentConfig, resolve_user_timezone
+from ductor_bot.config import AUTO_MODEL_SELECTOR, AgentConfig, resolve_user_timezone
 from ductor_bot.infra.json_store import atomic_json_save, load_json
 from ductor_bot.session.key import SessionKey
 
 logger = logging.getLogger(__name__)
+
+
+class PinnedModelUnavailableError(ValueError):
+    """A verified provider inventory no longer contains a persisted pin."""
+
+
+def _configured_origin(config: AgentConfig) -> str:
+    return "automatic" if config.model == AUTO_MODEL_SELECTOR else "configured"
 
 
 def _as_mapping(value: object) -> Mapping[str, object] | None:
@@ -94,6 +102,7 @@ class SessionData:
     topic_name: str | None
     provider: str
     model: str
+    model_origin: str
     created_at: str
     last_active: str
     provider_sessions: dict[str, ProviderSessionData] = field(default_factory=dict)
@@ -108,6 +117,7 @@ class SessionData:
         topic_name = _as_optional_str(raw.pop("topic_name", None))
         provider = _as_str(raw.pop("provider", "claude"), default="claude")
         model = _as_str(raw.pop("model", "opus"), default="opus")
+        model_origin = _as_str(raw.pop("model_origin", "legacy"), default="legacy")
         created_at = _as_str(raw.pop("created_at", ""), default="")
         last_active = _as_str(raw.pop("last_active", ""), default="")
         provider_sessions = _as_mapping(raw.pop("provider_sessions", None))
@@ -127,6 +137,14 @@ class SessionData:
         self.topic_name = topic_name
         self.provider = provider
         self.model = model
+        self.model_origin = (
+            model_origin
+            if model_origin
+            in {"automatic", "manual", "configured", "policy", "infrastructure", "legacy"}
+            else "legacy"
+        )
+        if self.model_origin == "legacy" and model == AUTO_MODEL_SELECTOR:
+            self.model_origin = "automatic"
 
         now = datetime.now(UTC).isoformat()
         self.created_at = created_at or now
@@ -302,6 +320,7 @@ class SessionManager:
         provider: str | None = None,
         model: str | None = None,
         preserve_existing_target: bool = False,
+        model_origin: str | None = None,
     ) -> tuple[SessionData, bool]:
         """Returns (session, is_new). Reuses if fresh, creates if stale."""
         sessions = await self._load()
@@ -328,6 +347,9 @@ class SessionManager:
             if existing.model != model_name:
                 existing.model = model_name
                 changed = True
+            if model_origin is not None and existing.model_origin != model_origin:
+                existing.model_origin = model_origin
+                changed = True
             if self._apply_topic_name(existing):
                 changed = True
             if changed:
@@ -345,6 +367,7 @@ class SessionManager:
             topic_name=topic_name,
             provider=prov,
             model=model_name,
+            model_origin=model_origin or _configured_origin(self._config),
             provider_sessions={},
             context_choices=existing.context_choices if existing else {},
             applied_context=existing.applied_context if existing else {},
@@ -367,6 +390,7 @@ class SessionManager:
                     topic_id=key.topic_id,
                     provider=self._config.provider,
                     model=self._config.model,
+                    model_origin=_configured_origin(self._config),
                 )
                 sessions[key.storage_key] = session
             session.context_choices[str(key.user_id or key.chat_id)] = choice
@@ -387,7 +411,12 @@ class SessionManager:
             old_effective = session.applied_context_effective.get(provider)
             changed = provider == "codex" and (
                 choice != previous
-                or (old_effective is not None and bool(effective) and old_effective != effective)
+                or (
+                    old_effective is not None
+                    and bool(effective)
+                    and not effective.endswith(":unknown")
+                    and old_effective != effective
+                )
                 or (
                     old_effective is None
                     and bool(effective)
@@ -400,7 +429,7 @@ class SessionManager:
                 session.clear_provider_session(provider)
                 logger.info("Codex context changed; starting fresh provider session")
             session.applied_context[provider] = choice
-            if effective:
+            if effective and not effective.endswith(":unknown"):
                 session.applied_context_effective[provider] = effective
             await self._save(sessions)
             return choice, changed
@@ -437,6 +466,7 @@ class SessionManager:
             topic_id=key.topic_id,
             provider=prov,
             model=model_name,
+            model_origin=_configured_origin(self._config),
             provider_sessions={},
             context_choices=sessions[key.storage_key].context_choices
             if key.storage_key in sessions
@@ -452,6 +482,7 @@ class SessionManager:
         key: SessionKey,
         provider: str,
         model: str,
+        model_origin: str | None = None,
     ) -> SessionData:
         """Reset only one provider-local session and keep all others intact."""
         sessions = await self._load()
@@ -464,12 +495,15 @@ class SessionManager:
                 topic_id=key.topic_id,
                 provider=provider,
                 model=model,
+                model_origin=model_origin or _configured_origin(self._config),
                 provider_sessions={},
             )
         else:
             current.clear_provider_session(provider)
             current.provider = provider
             current.model = model
+            if model_origin is not None:
+                current.model_origin = model_origin
             current.last_active = datetime.now(UTC).isoformat()
         sessions[skey] = current
         await self._save(sessions)
@@ -582,6 +616,7 @@ class SessionManager:
         *,
         provider: str | None = None,
         model: str | None = None,
+        model_origin: str | None = None,
     ) -> None:
         """Persist provider/model changes without touching activity counters."""
         async with self._lock:
@@ -597,6 +632,9 @@ class SessionManager:
                 changed = True
             if model is not None and current.model != model:
                 current.model = model
+                changed = True
+            if model_origin is not None and current.model_origin != model_origin:
+                current.model_origin = model_origin
                 changed = True
 
             needs_model_migration = False

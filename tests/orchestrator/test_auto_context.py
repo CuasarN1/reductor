@@ -700,3 +700,193 @@ async def test_auto_default_change_splits_after_restart(tmp_path: Path) -> None:
     _choice, changed = await restarted.prepare_context_choice(key, "codex", "gpt-test:150000")
     assert changed
     assert (await restarted.get_active(key)).session_id == ""
+
+
+async def test_manual_topic_pin_before_first_turn_survives_disappearance(orch: object) -> None:
+    from unittest.mock import AsyncMock, MagicMock
+
+    from ductor_bot.orchestrator.core import Orchestrator
+    from ductor_bot.orchestrator.flows import _prepare_normal, normal
+    from ductor_bot.orchestrator.selectors.model_selector import switch_model
+
+    assert isinstance(orch, Orchestrator)
+    orch._config.provider = "codex"
+    orch._config.model = "provider-default"
+    key = SessionKey.telegram(111, 7, 111)
+    observer = MagicMock()
+    observer.get_cache.return_value = CodexModelCache(
+        "live", [model("gpt-manual"), model("gpt-new", default=True)]
+    )
+    orch._observers.codex_cache_obs = observer
+    orch._providers._available_providers = frozenset({"codex"})
+    orch._providers._codex_cache_fn = observer.get_cache
+    assert "gpt-manual" in await switch_model(orch, key, "gpt-manual")
+    saved = await orch._sessions.get_active(key)
+    assert saved is not None
+    assert saved.model_origin == "manual"
+    first, _ = await _prepare_normal(orch, key, "first")
+    assert first.model_override == "gpt-manual"
+    saved = await orch._sessions.get_active(key)
+    assert saved is not None
+    saved.session_id = "manual-history"
+    await orch._sessions.update_session(saved)
+    observer.get_cache.return_value = CodexModelCache("new", [model("gpt-new", default=True)])
+    execute = AsyncMock()
+    object.__setattr__(orch._cli_service, "execute", execute)
+    unavailable = await normal(orch, key, "continue")
+    assert "gpt-manual" in unavailable.text
+    assert "/model" in unavailable.text
+    execute.assert_not_called()
+    saved = await orch._sessions.get_active(key)
+    assert saved is not None
+    assert saved.model == "gpt-manual"
+    assert saved.session_id == "manual-history"
+    observer.get_cache.return_value = None
+    retry, _ = await _prepare_normal(orch, key, "retry")
+    assert retry.model_override == "gpt-manual"
+    assert retry.resume_session == "manual-history"
+    observer.get_cache.return_value = CodexModelCache(
+        "again", [model("gpt-manual"), model("gpt-new", default=True)]
+    )
+    resumed, _ = await _prepare_normal(orch, key, "resumed")
+    assert resumed.model_override == "gpt-manual"
+    assert resumed.resume_session == "manual-history"
+    assert "gpt-new" in await switch_model(orch, key, "provider-default")
+    automatic = await orch._sessions.get_active(key)
+    assert automatic is not None
+    assert automatic.model_origin == "automatic"
+    next_request, _ = await _prepare_normal(orch, key, "automatic")
+    assert next_request.model_override == "gpt-new"
+
+
+async def test_legacy_concrete_session_is_conservative_pin(tmp_path: Path) -> None:
+    path = tmp_path / "sessions.json"
+    manager = SessionManager(path, AgentConfig(provider="codex", model="provider-default"))
+    key = SessionKey.telegram(111, 7, 111)
+    await manager.resolve_session(key, provider="codex", model="gpt-old")
+    session = await manager.get_active(key)
+    assert session is not None
+    raw = session.__dict__.copy()
+    raw.pop("model_origin", None)
+    from ductor_bot.session.manager import SessionData
+
+    migrated = SessionData(**raw)
+    assert migrated.model_origin == "legacy"
+
+
+async def test_manual_origin_survives_restart_and_config_reload(orch: object) -> None:
+    from unittest.mock import MagicMock
+
+    from ductor_bot.orchestrator.core import Orchestrator
+    from ductor_bot.orchestrator.flows import _prepare_normal
+    from ductor_bot.orchestrator.selectors.model_selector import switch_model
+
+    assert isinstance(orch, Orchestrator)
+    orch._config.provider = "codex"
+    orch._config.model = "provider-default"
+    key = SessionKey.telegram(111, 7, 111)
+    observer = MagicMock()
+    observer.get_cache.return_value = CodexModelCache(
+        "live", [model("gpt-manual"), model("gpt-new", default=True)]
+    )
+    orch._observers.codex_cache_obs = observer
+    orch._providers._available_providers = frozenset({"codex"})
+    orch._providers._codex_cache_fn = observer.get_cache
+    await switch_model(orch, key, "gpt-manual")
+    orch._sessions = SessionManager(orch._sessions._path, orch._config)
+    orch._config.model = "gpt-new"
+    request, _ = await _prepare_normal(orch, key, "continue")
+    assert request.model_override == "gpt-manual"
+    assert (await orch._sessions.get_active(key)).model_origin == "manual"
+
+
+async def test_config_reload_explicit_missing_pin_is_localized(orch: object) -> None:
+    from unittest.mock import MagicMock
+
+    from ductor_bot.orchestrator.core import Orchestrator
+    from ductor_bot.orchestrator.flows import normal
+
+    assert isinstance(orch, Orchestrator)
+    orch._config.provider = "codex"
+    orch._config.model = "provider-default"
+    key = SessionKey.telegram(111, 7, 111)
+    observer = MagicMock()
+    observer.get_cache.return_value = CodexModelCache("live", [model("gpt-new", default=True)])
+    orch._observers.codex_cache_obs = observer
+    orch._providers._available_providers = frozenset({"codex"})
+    orch._providers._codex_cache_fn = observer.get_cache
+    orch._config.model = "gpt-missing"
+    response = await normal(orch, key, "first")
+    assert "gpt-missing" in response.text
+    assert "/model" in response.text
+    assert await orch._sessions.get_active(key) is None
+
+
+async def test_manual_pin_policy_denial_does_not_substitute_router_candidate(orch: object) -> None:
+    from unittest.mock import MagicMock
+
+    from ductor_bot.config import ModelPolicyConfig, ModelPolicyRule, ModelRouterConfig
+    from ductor_bot.orchestrator.core import Orchestrator
+    from ductor_bot.orchestrator.flows import normal
+    from ductor_bot.orchestrator.selectors.model_selector import switch_model
+
+    assert isinstance(orch, Orchestrator)
+    orch._config.provider = "codex"
+    orch._config.model = "provider-default"
+    key = SessionKey.telegram(111, 7, 111)
+    observer = MagicMock()
+    observer.get_cache.return_value = CodexModelCache(
+        "live", [model("gpt-manual"), model("gpt-new", default=True)]
+    )
+    orch._observers.codex_cache_obs = observer
+    orch._providers._available_providers = frozenset({"codex"})
+    orch._providers._codex_cache_fn = observer.get_cache
+    await switch_model(orch, key, "gpt-manual")
+    orch._config.model_policy = ModelPolicyConfig(
+        enabled=True,
+        router=ModelRouterConfig(enabled=True),
+        default=ModelPolicyRule(allowed_models=["gpt-new"], allow_model_switch=False),
+    )
+    response = await normal(orch, key, "continue")
+    assert "gpt-manual" in response.text
+    saved = await orch._sessions.get_active(key)
+    assert saved is not None
+    assert saved.model == "gpt-manual"
+    assert saved.model_origin == "manual"
+
+
+async def test_router_target_records_policy_origin_and_stays_pinned(orch: object) -> None:
+    from unittest.mock import MagicMock
+
+    from ductor_bot.config import ModelRouterConfig
+    from ductor_bot.orchestrator.core import Orchestrator
+    from ductor_bot.orchestrator.flows import _prepare_normal, normal
+
+    assert isinstance(orch, Orchestrator)
+    orch._config.provider = "codex"
+    orch._config.model = "provider-default"
+    orch._config.model_policy.router = ModelRouterConfig(enabled=True)
+    key = SessionKey.telegram(111, 7, 111)
+    observer = MagicMock()
+    observer.get_cache.return_value = CodexModelCache(
+        "live", [model("gpt-policy", default=True, efforts=("low",))]
+    )
+    orch._observers.codex_cache_obs = observer
+    orch._providers._available_providers = frozenset({"codex"})
+    orch._providers._codex_cache_fn = observer.get_cache
+    first, _ = await _prepare_normal(orch, key, "first")
+    assert first.model_override == "gpt-policy"
+    saved = await orch._sessions.get_active(key)
+    assert saved is not None
+    assert saved.model_origin == "policy"
+    observer.get_cache.return_value = CodexModelCache("new", [model("gpt-new", default=True)])
+    unavailable = await normal(orch, key, "next")
+    assert "gpt-policy" in unavailable.text
+    assert (await orch._sessions.get_active(key)).model == "gpt-policy"
+
+
+def test_legacy_semantic_selector_migrates_to_automatic() -> None:
+    from ductor_bot.session.manager import SessionData
+
+    session = SessionData(chat_id=1, provider="codex", model="provider-default")
+    assert session.model_origin == "automatic"

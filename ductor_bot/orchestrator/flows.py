@@ -34,6 +34,7 @@ from ductor_bot.orchestrator.privacy import (
 )
 from ductor_bot.orchestrator.registry import OrchestratorResult
 from ductor_bot.session import SessionData, SessionKey
+from ductor_bot.session.manager import PinnedModelUnavailableError
 from ductor_bot.text.response_format import session_error_text, timeout_error_text
 from ductor_bot.workspace.loader import read_file
 
@@ -124,6 +125,8 @@ async def _prepare_normal(  # noqa: C901, PLR0912, PLR0915
     )
     reasoning_effort_override: str | None = None
     selected = None
+    active = None
+    has_execution_history = False
     if model_override is None:
         active = await orch._sessions.get_active(key)
         has_execution_history = bool(
@@ -138,12 +141,20 @@ async def _prepare_normal(  # noqa: C901, PLR0912, PLR0915
         # candidate pool is pinned so they cannot lose conversation context or
         # undo a persistent /model switch.
         session_target = None
-        if has_execution_history:
+        persisted_pin = bool(
+            active
+            and active.model_origin
+            in {"manual", "configured", "policy", "infrastructure", "legacy"}
+            and active.model != AUTO_MODEL_SELECTOR
+        )
+        if active and (has_execution_history or persisted_pin):
             assert active is not None
             if orch._providers.is_available_model(
                 active.provider, active.model
             ) or not orch._providers.has_verified_inventory(active.provider):
                 session_target = SelectedModelTarget(model=active.model, provider=active.provider)
+            elif persisted_pin:
+                raise PinnedModelUnavailableError(t("model.pinned_unavailable", model=active.model))
             elif orch._providers.has_verified_inventory(active.provider):
                 logger.warning(
                     "Pinned session model unavailable provider=%s model=%s; selecting new target",
@@ -151,6 +162,14 @@ async def _prepare_normal(  # noqa: C901, PLR0912, PLR0915
                     active.model,
                 )
                 await orch._sessions.reset_provider_session(key, active.provider, active.model)
+        if session_target is None and orch._config.model != AUTO_MODEL_SELECTOR:
+            configured_provider = orch.models.provider_for(orch._config.model)
+            if orch._providers.has_verified_inventory(
+                configured_provider
+            ) and not orch._providers.is_available_model(configured_provider, orch._config.model):
+                raise PinnedModelUnavailableError(
+                    t("model.pinned_unavailable", model=orch._config.model)
+                )
         selected = await orch.select_execution_target(key, text, session_target=session_target)
     if selected is not None:
         requested_model = selected.model
@@ -166,12 +185,23 @@ async def _prepare_normal(  # noqa: C901, PLR0912, PLR0915
             requested_model = auto_target.model
         req_provider = orch.models.provider_for(requested_model)
     req_model = requested_model
+    persisted_origin: str | None = None
+    if model_override is not None:
+        persisted_origin = "manual"
+    elif active is None or (active.model_origin == "automatic" and not has_execution_history):
+        if orch._config.model != AUTO_MODEL_SELECTOR:
+            persisted_origin = "configured"
+        elif orch._config.model_policy.router.enabled and selected is not None:
+            persisted_origin = "policy"
+        else:
+            persisted_origin = "automatic"
 
     session, is_new = await orch._sessions.resolve_session(
         key,
         provider=req_provider,
         model=req_model,
         preserve_existing_target=model_override is None and model_selection_origin != "policy",
+        model_origin=persisted_origin,
     )
     req_model = session.model
     req_provider = session.provider
@@ -583,7 +613,7 @@ async def _gemini_missing_config_key_warning(
     return OrchestratorResult(text=t("gemini.missing_key"))
 
 
-async def normal(  # noqa: PLR0911
+async def normal(  # noqa: C901, PLR0911
     orch: Orchestrator,
     key: SessionKey,
     text: str,
@@ -595,7 +625,10 @@ async def normal(  # noqa: PLR0911
     logger.info("Normal flow starting")
     if denial := _manual_model_override_denial(orch, key, model_override):
         return denial
-    request, session = await _prepare_normal(orch, key, text, model_override=model_override)
+    try:
+        request, session = await _prepare_normal(orch, key, text, model_override=model_override)
+    except PinnedModelUnavailableError as exc:
+        return OrchestratorResult(text=str(exc))
     if denial := _model_policy_denial(orch, request):
         return denial
     warning = await _gemini_missing_config_key_warning(orch, request)
@@ -663,7 +696,10 @@ async def normal_streaming(  # noqa: C901, PLR0911
     logger.info("Streaming flow starting")
     if denial := _manual_model_override_denial(orch, key, model_override):
         return denial
-    request, session = await _prepare_normal(orch, key, text, model_override=model_override)
+    try:
+        request, session = await _prepare_normal(orch, key, text, model_override=model_override)
+    except PinnedModelUnavailableError as exc:
+        return OrchestratorResult(text=str(exc))
     if denial := _model_policy_denial(orch, request):
         return denial
     warning = await _gemini_missing_config_key_warning(orch, request)

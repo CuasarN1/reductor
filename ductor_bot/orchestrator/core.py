@@ -476,7 +476,7 @@ class Orchestrator:
             return SelectedModelTarget(item.model, item.provider, effort)
         return None
 
-    async def select_execution_target(  # noqa: C901, PLR0912
+    async def select_execution_target(  # noqa: C901, PLR0911, PLR0912
         self,
         key: SessionKey,
         prompt: str,
@@ -576,6 +576,9 @@ class Orchestrator:
             )
 
         fallback = self._available_router_fallback(fallback, candidates)
+        if session_target is not None and fallback is None:
+            # A policy change can deny a pin, but cannot turn it into another model.
+            return session_target
         if len(candidates) == 1 and len(candidates[0].reasoning_efforts) <= 1:
             # There is no meaningful choice to classify. This is common for
             # pinned non-Codex resumes and tightly constrained user policies.
@@ -992,6 +995,7 @@ class Orchestrator:
             key,
             provider=provider,
             model=model,
+            model_origin="automatic" if self._config.model == AUTO_MODEL_SELECTOR else "configured",
         )
         logger.info("Active provider session reset provider=%s model=%s", provider, model)
         return provider

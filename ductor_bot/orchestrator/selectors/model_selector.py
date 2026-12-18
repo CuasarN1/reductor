@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from ductor_bot.cli.auth import AuthStatus, check_all_auth
 from ductor_bot.config import (
     ANTIGRAVITY_MODELS_ORDERED,
+    AUTO_MODEL_SELECTOR,
     CLAUDE_MODELS_ORDERED,
     get_antigravity_models,
     get_gemini_models,
@@ -359,7 +360,7 @@ async def handle_model_callback(  # noqa: PLR0911
     return SelectorResponse(text=t("model.unknown_action"))
 
 
-async def switch_model(  # noqa: C901, PLR0911, PLR0912
+async def switch_model(  # noqa: C901, PLR0911, PLR0912, PLR0915
     orch: Orchestrator,
     key: SessionKey,
     model_id: str,
@@ -374,11 +375,24 @@ async def switch_model(  # noqa: C901, PLR0911, PLR0912
     if not can_switch_models(orch._config, user_id):
         return model_switch_denied_text()
 
-    new_provider = orch.models.provider_for(model_id)
-    if validation_error := _validate_codex_model_available(orch, model_id):
+    automatic = model_id == AUTO_MODEL_SELECTOR
+    new_provider = orch._config.provider if automatic else orch.models.provider_for(model_id)
+    effective_model = model_id
+    if automatic:
+        effective_model = orch.default_model_for_provider(new_provider)
+        if not effective_model:
+            available = sorted(
+                item.model
+                for item in orch._providers.available_models()
+                if item.provider == new_provider
+            )
+            effective_model = available[0] if available else ""
+        if not effective_model:
+            return no_models_available_text()
+    if validation_error := _validate_codex_model_available(orch, effective_model):
         return validation_error
-    if not is_model_allowed(orch._config, user_id, model_id, provider=new_provider):
-        return model_denied_text(model_id)
+    if not is_model_allowed(orch._config, user_id, effective_model, provider=new_provider):
+        return model_denied_text(effective_model)
     if (
         reasoning_effort
         and new_provider == "codex"
@@ -389,17 +403,24 @@ async def switch_model(  # noqa: C901, PLR0911, PLR0912
     is_topic = key.topic_id is not None
     active_session = await orch._sessions.get_active(key)
 
-    old = active_session.model if is_topic and active_session else orch._config.model
-    same_model = old == model_id
+    old = active_session.model if active_session else orch._config.model
+    same_model = old == effective_model
     effort_only = same_model and reasoning_effort is not None
 
-    if same_model and reasoning_effort is None:
+    if (
+        same_model
+        and reasoning_effort is None
+        and not (
+            active_session
+            and active_session.model_origin != ("automatic" if automatic else "manual")
+        )
+    ):
         return t("model.already_running", model=model_id)
 
     old_provider = orch.resolve_runtime_target(old)[1]
     provider_changed = old_provider != new_provider
 
-    validation_error = _validate_codex_reasoning_effort(orch, model_id, reasoning_effort)
+    validation_error = _validate_codex_reasoning_effort(orch, effective_model, reasoning_effort)
     if validation_error is not None:
         return validation_error
 
@@ -410,12 +431,20 @@ async def switch_model(  # noqa: C901, PLR0911, PLR0912
 
     if not same_model:
         await orch._process_registry.kill_by_chat_topic(key.chat_id, key.topic_id)
-        if active_session is not None:
-            await orch._sessions.sync_session_target(
-                active_session,
-                provider=new_provider,
-                model=model_id,
-            )
+    if active_session is None:
+        await orch._sessions.resolve_session(
+            key,
+            provider=new_provider,
+            model=effective_model,
+            model_origin="automatic" if automatic else "manual",
+        )
+    else:
+        await orch._sessions.sync_session_target(
+            active_session,
+            provider=new_provider,
+            model=effective_model,
+            model_origin="automatic" if automatic else "manual",
+        )
 
     if not is_topic:
         # Global config: update only from main chat / DM (not from topics).
@@ -452,7 +481,7 @@ async def switch_model(  # noqa: C901, PLR0911, PLR0912
     summary = _build_switch_summary(
         _SwitchSummaryContext(
             old_model=old,
-            new_model=model_id,
+            new_model=effective_model,
             old_provider=old_provider,
             new_provider=new_provider,
             provider_changed=provider_changed,

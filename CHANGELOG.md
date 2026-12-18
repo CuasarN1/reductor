@@ -15,7 +15,7 @@
 
 - New installs and configs with no `model` use `provider-default`, resolved from the current provider inventory. Existing explicit model values remain pins, including prior generated defaults: their origin cannot be determined safely, so activation must change them separately. This deployment's model switch to automatic mode is reserved for controlled activation.
 - `auto` remains Gemini's explicit CLI model alias. Use `provider-default` for automatic provider selection, including `model_policy.router.model`.
-- Existing execution sessions with available models remain pinned. Unavailable pinned resumes are rejected; ordinary turns may start a new policy-approved provider session. Hardcoded Codex fallback entries are never used for automatic selection.
+- Session model origin is now persisted. Manual `/model` choices, explicit configured pins, and legacy concrete session values remain pinned before the first turn and across restarts. A verified missing manual pin reports an availability message without erasing history; only automatic sessions may move to a new policy-approved model. `/model provider-default` explicitly restores automatic mode. Hardcoded Codex fallback entries are never used for automatic selection.
 - `/context` warns before and after a choice that the next message starts a new Codex conversation without previous provider context. Stale choices reconcile to `auto`; old cache and session JSON remains readable.
 
 
