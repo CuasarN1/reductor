@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -69,6 +69,7 @@ async def test_blank_direct_task_binds_verified_target_before_cli(
     async def execute(request: object) -> AgentResponse:
         saved = registry.list_all()[0]
         assert (saved.provider, saved.model, saved.thinking) == ("codex", "gpt-new", "low")
+        assert hub._in_flight[saved.task_id].entry.model == "gpt-new"
         assert (request.provider_override, request.model_override) == ("codex", "gpt-new")
         assert request.model_selection_origin == "policy"
         assert not request.inherit_topic_context
@@ -288,4 +289,216 @@ async def test_old_blank_json_user_origin_migrates_to_policy_origin(
     request = cli.execute.call_args.args[0]
     assert request.model_selection_origin == "policy"
     assert (request.provider_override, request.model_override) == ("codex", "gpt-new")
+    await hub.shutdown()
+
+
+async def test_routed_resume_binds_identity_and_clears_unknown_id_in_one_durable_write(
+    workspace: tuple[DuctorPaths, AgentConfig], tmp_path: Path
+) -> None:
+    from ductor_bot.infra.json_store import atomic_json_save
+
+    _orch, hub, registry, cli = _setup(workspace, tmp_path, _cache("gpt-new"))
+    entry = registry.create(_submit(), "", "")
+    registry.update_status(entry.task_id, "failed", session_id="unknown-legacy-id")
+    snapshots: list[tuple[str, str, str, str]] = []
+
+    def observe(path: Path, data: object, *, durable: bool = False) -> None:
+        atomic_json_save(path, data, durable=durable)
+        if durable:
+            loaded = TaskRegistry(tmp_path / "tasks.json", tmp_path / "tasks").get(entry.task_id)
+            assert loaded is not None
+            snapshots.append(
+                (loaded.provider, loaded.model, loaded.session_id, loaded.model_selection_origin)
+            )
+
+    with patch("ductor_bot.tasks.registry.atomic_json_save", side_effect=observe):
+        await hub.resume_routed(entry.task_id, "continue")
+        await asyncio.sleep(0.1)
+    assert snapshots
+    assert snapshots[0] == ("codex", "gpt-new", "", "policy")
+    assert all(
+        not (model == "gpt-new" and session == "unknown-legacy-id")
+        for _, model, session, _ in snapshots
+    )
+    request = cli.execute.call_args.args[0]
+    assert request.resume_session is None
+    await hub.shutdown()
+
+
+async def test_registry_write_failure_keeps_old_targetless_state_and_skips_cli(
+    workspace: tuple[DuctorPaths, AgentConfig], tmp_path: Path
+) -> None:
+    _orch, hub, registry, cli = _setup(workspace, tmp_path, _cache("gpt-new"))
+    entry = registry.create(_submit(), "", "")
+    registry.update_status(entry.task_id, "failed", session_id="unknown-legacy-id")
+    with (
+        patch("ductor_bot.tasks.registry.atomic_json_save", side_effect=OSError("write failed")),
+        pytest.raises(OSError, match="write failed"),
+    ):
+        await hub.resume_routed(entry.task_id, "continue")
+    cli.execute.assert_not_awaited()
+    loaded = TaskRegistry(tmp_path / "tasks.json", tmp_path / "tasks").get(entry.task_id)
+    assert loaded is not None
+    assert (loaded.provider, loaded.model, loaded.session_id) == ("", "", "unknown-legacy-id")
+    assert (registry.get(entry.task_id).provider, registry.get(entry.task_id).model) == ("", "")
+    await hub.shutdown()
+
+
+async def test_directory_fsync_failure_leaves_only_complete_bound_disk_state(
+    workspace: tuple[DuctorPaths, AgentConfig], tmp_path: Path
+) -> None:
+    import os
+
+    _orch, hub, registry, cli = _setup(workspace, tmp_path, _cache("gpt-new"))
+    entry = registry.create(_submit(), "", "")
+    registry.update_status(entry.task_id, "failed", session_id="unknown-legacy-id")
+    original_fsync = os.fsync
+    calls = 0
+
+    def fail_directory(fd: int) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise OSError("directory fsync failed")
+        original_fsync(fd)
+
+    with (
+        patch("ductor_bot.infra.atomic_io.os.fsync", side_effect=fail_directory),
+        pytest.raises(OSError, match="directory fsync failed"),
+    ):
+        await hub.resume_routed(entry.task_id, "continue")
+    cli.execute.assert_not_awaited()
+    loaded = TaskRegistry(tmp_path / "tasks.json", tmp_path / "tasks").get(entry.task_id)
+    assert loaded is not None
+    assert (loaded.provider, loaded.model, loaded.session_id) == ("codex", "gpt-new", "")
+    current = registry.get(entry.task_id)
+    assert current is not None
+    assert (current.provider, current.model, current.session_id) == ("codex", "gpt-new", "")
+    await hub.shutdown()
+
+
+@pytest.mark.parametrize(("provider", "model"), [("codex", ""), ("", "gpt-new")])
+async def test_partial_legacy_pin_clears_unattributed_session_atomically(
+    workspace: tuple[DuctorPaths, AgentConfig],
+    tmp_path: Path,
+    provider: str,
+    model: str,
+) -> None:
+    _orch, hub, registry, cli = _setup(workspace, tmp_path, _cache("gpt-new"))
+    entry = registry.create(_submit(), provider, model)
+    registry.update_status(entry.task_id, "failed", session_id="unknown-legacy-id")
+    await hub.resume_routed(entry.task_id, "continue")
+    await asyncio.sleep(0.1)
+    loaded = TaskRegistry(tmp_path / "tasks.json", tmp_path / "tasks").get(entry.task_id)
+    assert loaded is not None
+    assert (loaded.provider, loaded.model) == ("codex", "gpt-new")
+    request = cli.execute.call_args.args[0]
+    assert request.resume_session is None
+    await hub.shutdown()
+
+
+async def test_saved_target_retains_attributed_session_on_routed_resume(
+    workspace: tuple[DuctorPaths, AgentConfig], tmp_path: Path
+) -> None:
+    _orch, hub, registry, cli = _setup(workspace, tmp_path, _cache("gpt-new"))
+    entry = registry.create(_submit(), "codex", "gpt-new")
+    registry.update_status(entry.task_id, "done", session_id="attributed-id")
+    await hub.resume_routed(entry.task_id, "continue")
+    await asyncio.sleep(0.1)
+    request = cli.execute.call_args.args[0]
+    assert request.resume_session == "attributed-id"
+    assert (request.provider_override, request.model_override) == ("codex", "gpt-new")
+    await hub.shutdown()
+
+
+async def test_context_change_clears_session_in_same_identity_write(
+    workspace: tuple[DuctorPaths, AgentConfig], tmp_path: Path
+) -> None:
+    from ductor_bot.infra.json_store import atomic_json_save
+
+    _orch, hub, registry, cli = _setup(workspace, tmp_path, _cache("gpt-new"))
+    entry = registry.create(_submit(), "codex", "gpt-new")
+    registry.update_status(
+        entry.task_id,
+        "done",
+        session_id="old-context-id",
+        context_window=800_000,
+        context_signature="gpt-new:800000",
+    )
+
+    async def route(submit: TaskSubmit, saved: SelectedModelTarget | None) -> SelectedModelTarget:
+        assert saved is not None
+        submit.context_window = 300_000
+        submit.context_signature = "gpt-new:300000"
+        return saved
+
+    hub.set_route_handler("main", route)
+    snapshots: list[tuple[int | None, str]] = []
+
+    def observe(path: Path, data: object, *, durable: bool = False) -> None:
+        atomic_json_save(path, data, durable=durable)
+        if durable:
+            loaded = TaskRegistry(tmp_path / "tasks.json", tmp_path / "tasks").get(entry.task_id)
+            assert loaded is not None
+            snapshots.append((loaded.context_window, loaded.session_id))
+
+    with patch("ductor_bot.tasks.registry.atomic_json_save", side_effect=observe):
+        await hub.resume_routed(entry.task_id, "continue")
+        await asyncio.sleep(0.1)
+    assert snapshots[0] == (300_000, "")
+    request = cli.execute.call_args.args[0]
+    assert request.context_window_override == 300_000
+    assert request.resume_session is None
+    await hub.shutdown()
+
+
+async def test_crash_after_bound_write_reloads_safe_and_retries_fresh(
+    workspace: tuple[DuctorPaths, AgentConfig], tmp_path: Path
+) -> None:
+    _orch, hub, registry, cli = _setup(workspace, tmp_path, _cache("gpt-new"))
+    entry = registry.create(_submit(), "", "")
+    registry.update_status(entry.task_id, "failed", session_id="unknown-legacy-id")
+    with (
+        patch.object(hub, "resume", side_effect=RuntimeError("crash before spawn")),
+        pytest.raises(RuntimeError, match="crash before spawn"),
+    ):
+        await hub.resume_routed(entry.task_id, "continue")
+    cli.execute.assert_not_awaited()
+    reloaded = TaskRegistry(tmp_path / "tasks.json", tmp_path / "tasks").get(entry.task_id)
+    assert reloaded is not None
+    assert (reloaded.provider, reloaded.model, reloaded.session_id) == ("codex", "gpt-new", "")
+    assert reloaded.status == "failed"
+    await hub.resume_routed(entry.task_id, "retry")
+    await asyncio.sleep(0.1)
+    request = cli.execute.call_args.args[0]
+    assert request.resume_session is None
+    await hub.shutdown()
+
+
+async def test_cancel_during_routing_leaves_targetless_identity_unchanged(
+    workspace: tuple[DuctorPaths, AgentConfig], tmp_path: Path
+) -> None:
+    _orch, hub, registry, cli = _setup(workspace, tmp_path, _cache("gpt-new"))
+    entry = registry.create(_submit(), "", "")
+    registry.update_status(entry.task_id, "failed", session_id="unknown-legacy-id")
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def blocked(
+        _submit: TaskSubmit, _saved: SelectedModelTarget | None
+    ) -> SelectedModelTarget:
+        entered.set()
+        await release.wait()
+        return SelectedModelTarget(provider="codex", model="gpt-new")
+
+    hub.set_route_handler("main", blocked)
+    running = asyncio.create_task(hub.resume_routed(entry.task_id, "continue"))
+    await entered.wait()
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    cli.execute.assert_not_awaited()
+    loaded = TaskRegistry(tmp_path / "tasks.json", tmp_path / "tasks").get(entry.task_id)
+    assert loaded is not None
+    assert (loaded.provider, loaded.model, loaded.session_id) == ("", "", "unknown-legacy-id")
     await hub.shutdown()

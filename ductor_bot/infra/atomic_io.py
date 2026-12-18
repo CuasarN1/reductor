@@ -13,7 +13,9 @@ import tempfile
 from pathlib import Path
 
 
-def atomic_text_save(path: Path, content: str, *, encoding: str = "utf-8") -> None:
+def atomic_text_save(
+    path: Path, content: str, *, encoding: str = "utf-8", durable: bool = False
+) -> None:
     """Write *content* to *path* atomically via temp file + rename.
 
     Creates parent directories if they don't exist.
@@ -24,7 +26,16 @@ def atomic_text_save(path: Path, content: str, *, encoding: str = "utf-8") -> No
     try:
         with os.fdopen(fd, "w", encoding=encoding) as f:
             f.write(content)
+            if durable:
+                f.flush()
+                os.fsync(f.fileno())
         tmp.replace(path)
+        if durable:
+            parent_fd = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(parent_fd)
+            finally:
+                os.close(parent_fd)
     except BaseException:
         with contextlib.suppress(OSError):
             os.close(fd)

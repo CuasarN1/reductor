@@ -29,6 +29,27 @@ def _submit(prompt: str = "test prompt", name: str = "") -> TaskSubmit:
     )
 
 
+def test_bind_execution_rejects_misattributed_provider_session(registry: TaskRegistry) -> None:
+    entry = registry.create(_submit(), "", "")
+    registry.update_status(entry.task_id, "failed", session_id="unknown-id")
+    with pytest.raises(ValueError, match="not attributed"):
+        registry.bind_execution(
+            entry.task_id,
+            provider="codex",
+            model="gpt-new",
+            thinking="low",
+            model_selection_origin="policy",
+            context_window=None,
+            context_signature="",
+            inherit_context=False,
+            session_id="unknown-id",
+            status="failed",
+        )
+    saved = registry.get(entry.task_id)
+    assert saved is not None
+    assert (saved.provider, saved.model, saved.session_id) == ("", "", "unknown-id")
+
+
 class TestCreate:
     def test_creates_entry_and_folder(self, registry: TaskRegistry, tmp_path: Path) -> None:
         entry = registry.create(_submit("build website", name="Website"), "claude", "opus")

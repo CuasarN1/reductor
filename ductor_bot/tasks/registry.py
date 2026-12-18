@@ -6,9 +6,12 @@ import logging
 import secrets
 import shutil
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from ductor_bot.cli.types import ModelSelectionOrigin
+from ductor_bot.config import AUTO_MODEL_SELECTOR
 from ductor_bot.infra.json_store import atomic_json_save, load_json
 from ductor_bot.tasks.models import TaskEntry, TaskSubmit, normalise_priority
 
@@ -92,6 +95,70 @@ class TaskRegistry:
             "tasks": [e.to_dict() for e in self._entries.values()],
         }
         atomic_json_save(self._path, data)
+
+    def bind_execution(  # noqa: PLR0913  -- one complete persisted identity
+        self,
+        task_id: str,
+        *,
+        provider: str,
+        model: str,
+        thinking: str,
+        model_selection_origin: ModelSelectionOrigin,
+        context_window: int | None,
+        context_signature: str,
+        inherit_context: bool,
+        session_id: str,
+        status: str,
+    ) -> TaskEntry:
+        """Durably commit one complete task execution identity in a single save."""
+        current = self._entries.get(task_id)
+        if current is None:
+            raise ValueError(f"Task '{task_id}' not found")
+        if not provider or not model or model == AUTO_MODEL_SELECTOR:
+            raise ValueError("Task execution requires a concrete provider/model")
+        if model_selection_origin not in {"user", "policy", "infrastructure"}:
+            raise ValueError("Invalid task model selection origin")
+        if session_id and (
+            not current.session_id
+            or session_id != current.session_id
+            or provider != current.provider
+            or model != current.model
+            or context_window != current.context_window
+            or context_signature != current.context_signature
+            or inherit_context != current.inherit_context
+        ):
+            raise ValueError(
+                "Task session ID is not attributed to the requested execution identity"
+            )
+        bound = replace(
+            current,
+            provider=provider,
+            model=model,
+            thinking=thinking,
+            model_selection_origin=model_selection_origin,
+            context_window=context_window,
+            context_signature=context_signature,
+            inherit_context=inherit_context,
+            session_id=session_id,
+            status=status,
+        )
+        updated = {**self._entries, task_id: bound}
+        try:
+            atomic_json_save(
+                self._path,
+                {"tasks": [entry.to_dict() for entry in updated.values()]},
+                durable=True,
+            )
+        except BaseException:
+            # A directory fsync can fail after os.replace succeeded.  Align
+            # memory with the complete on-disk identity so later error
+            # handling cannot overwrite it with an old unattributed session.
+            disk = load_json(self._path)
+            if disk is not None and any(raw == bound.to_dict() for raw in disk.get("tasks", [])):
+                self._entries = updated
+            raise
+        self._entries = updated
+        return bound
 
     def create(  # noqa: PLR0913  -- task entry fields have natural multi-arity
         self,
