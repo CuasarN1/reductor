@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.20.0 - release candidate
+## v0.20.0 - 2026-12-18
 
 ### Added
 
@@ -21,7 +21,7 @@
 - Inter-agent named sessions now execute and retry with their saved concrete provider/model. Task execution binds its persisted or resolved target into the CLI request. Verified missing or policy-denied pins stop safely; unresolved `provider-default` selectors cannot reach a CLI invocation.
 - Legacy direct tasks with no saved target now resolve through the live model-policy callback, persist the verified target, reasoning effort, and policy origin before execution, and start fresh when an old targetless session ID cannot be attributed safely. Missing or policy-denied inventory fails without invoking a CLI.
 - Routed task resume now commits target, effort, context identity, origin, inheritance, and provider session ID as one durable registry transition. An old unattributed session ID is cleared in that same write; interrupted resumes retry fresh.
-- Native Windows task-registry writes now fsync the temporary file and atomically replace it without attempting unsupported directory fsync. POSIX retains parent-directory fsync and propagates its errors.
+- Native Windows task-registry writes now fsync the temporary file and atomically replace it without attempting unsupported directory fsync. Directory-entry durability after sudden power loss is weaker than on POSIX, which retains parent-directory fsync and propagates its errors.
 - `/context` warns before and after a choice that the next message starts a new Codex conversation without previous provider context. Stale choices reconcile to `auto`; old cache and session JSON remains readable.
 
 
@@ -121,8 +121,7 @@ and restart behavior.
 - Added GitHub-based update notifications for ReDuctor deployments.
 - Default update source is the fork repository: `CuasarN1/reductor`.
 - GitHub Releases are checked first; tags are used as a fallback.
-- Prerelease-looking tags such as `v0.20.0-rc1` are ignored unless prereleases
-  are explicitly enabled.
+- Prerelease-looking tags are ignored unless prereleases are explicitly enabled.
 - Existing `notifications.upgrade_targets` routing is reused for update notices.
 - GitHub update notifications link to the fork release notes and do not show the
   PyPI "Upgrade now" action, so users do not accidentally install upstream
