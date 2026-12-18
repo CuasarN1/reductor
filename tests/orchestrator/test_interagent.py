@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -221,14 +220,9 @@ class TestHandleInteragentMessage:
         assert ns is not None
         assert ns.status == "idle"
 
-    async def test_handle_interagent_message_recovers_from_stale_session(
+    async def test_interagent_text_error_does_not_authorize_replay(
         self, orch_ia: Orchestrator
     ) -> None:
-        """#81: when the first cli.execute returns a stale-session error, the
-        handler must end the named session, create a fresh one, retry without
-        ``resume_session``, and prepend a recovery notice to
-        ``provider_switch_notice`` so the caller sees what happened."""
-        # Seed an idle session with a (about to be) stale session_id.
         await orch_ia.handle_interagent_message("main", "Task 1")
         ns = orch_ia._named_sessions.get(12345, "ia-main")
         assert ns is not None
@@ -246,14 +240,11 @@ class TestHandleInteragentMessage:
             "main", "Task 2"
         )
 
-        assert result_text == "fresh response"
+        assert "No conversation" in result_text
         assert session_name == "ia-main"
-        assert "stale" in notice.lower()
-        assert orch_ia._cli_service.execute.call_count == 2
-        first_call_req = orch_ia._cli_service.execute.call_args_list[0][0][0]
-        second_call_req = orch_ia._cli_service.execute.call_args_list[1][0][0]
-        assert first_call_req.resume_session == "stale-id"
-        assert second_call_req.resume_session is None
+        assert not notice
+        orch_ia._cli_service.execute.assert_awaited_once()
+        assert orch_ia._cli_service.execute.call_args.args[0].resume_session == "stale-id"
 
 
 async def test_auto_interagent_first_call_and_restart_resume_use_saved_target(
@@ -276,7 +267,7 @@ async def test_auto_interagent_first_call_and_restart_resume_use_saved_target(
     assert resumed.resume_session == "sess-001"
 
 
-async def test_interagent_stale_retry_keeps_saved_target_across_default_change(
+async def test_interagent_failure_keeps_saved_target_across_default_change(
     orch_ia: Orchestrator,
 ) -> None:
     _auto_codex(orch_ia)
@@ -286,7 +277,8 @@ async def test_interagent_stale_retry_keeps_saved_target_across_default_change(
     async def stale_then_fresh(_request: object) -> CLIResponse:
         if orch_ia._cli_service.execute.await_count == 1:
             orch_ia._providers._codex_cache_fn = lambda: CodexModelCache(
-                datetime.now(UTC).isoformat(), [CodexModelInfo("gpt-new", "new", "", ("low",), "low", False), later]
+                datetime.now(UTC).isoformat(),
+                [CodexModelInfo("gpt-new", "new", "", ("low",), "low", False), later],
             )
             return CLIResponse(
                 result="No conversation found with session ID: sess-001", is_error=True
@@ -295,17 +287,11 @@ async def test_interagent_stale_retry_keeps_saved_target_across_default_change(
 
     orch_ia._cli_service.execute = AsyncMock(side_effect=stale_then_fresh)
     result, _name, _notice = await orch_ia.handle_interagent_message("main", "again")
-    assert result == "fresh"
-    first, retry = [call[0][0] for call in orch_ia._cli_service.execute.call_args_list]
-    assert first.resume_session == "sess-001"
-    assert retry.resume_session is None
-    assert (first.provider_override, first.model_override) == ("codex", "gpt-new")
-    assert (retry.provider_override, retry.model_override) == ("codex", "gpt-new")
-    assert retry.model_selection_origin == "infrastructure"
-    assert not retry.inherit_topic_context
+    assert "No conversation" in result
+    orch_ia._cli_service.execute.assert_awaited_once()
     saved = orch_ia._named_sessions.get(12345, "ia-main")
     assert saved is not None
-    assert (saved.provider, saved.model, saved.session_id) == ("codex", "gpt-new", "fresh-id")
+    assert (saved.provider, saved.model, saved.session_id) == ("codex", "gpt-new", "sess-001")
 
 
 async def test_interagent_verified_missing_pin_preserves_named_history(
@@ -314,17 +300,20 @@ async def test_interagent_verified_missing_pin_preserves_named_history(
     _auto_codex(orch_ia)
     await orch_ia.handle_interagent_message("main", "first")
     orch_ia._providers._codex_cache_fn = lambda: CodexModelCache(
-        datetime.now(UTC).isoformat(), [CodexModelInfo("gpt-later", "later", "", ("low",), "low", True)]
+        datetime.now(UTC).isoformat(),
+        [CodexModelInfo("gpt-later", "later", "", ("low",), "low", True)],
     )
-    execute = AsyncMock()
+    execute = AsyncMock(return_value=CLIResponse(result="ok", session_id="new-id"))
     orch_ia._cli_service.execute = execute
-    result, name, _ = await orch_ia.handle_interagent_message("main", "second")
-    assert "gpt-new" in result
-    assert "/model" in result
-    execute.assert_not_called()
+    result, name, notice = await orch_ia.handle_interagent_message("main", "second")
+    assert "gpt-new" in notice
+    assert "gpt-later" in notice
+    assert result == "ok"
+    assert execute.call_args.args[0].resume_session is None
     saved = orch_ia._named_sessions.get(12345, name)
     assert saved is not None
-    assert (saved.provider, saved.model, saved.session_id) == ("codex", "gpt-new", "sess-001")
+    assert saved.previous_session_id == "sess-001"
+    assert (saved.provider, saved.model, saved.session_id) == ("codex", "gpt-later", "new-id")
     orch_ia._providers._codex_cache_fn = lambda: None
     orch_ia._cli_service.execute = AsyncMock(
         return_value=CLIResponse(result="ok", session_id="sess-001")
@@ -333,8 +322,8 @@ async def test_interagent_verified_missing_pin_preserves_named_history(
     request = orch_ia._cli_service.execute.call_args[0][0]
     assert (request.provider_override, request.model_override, request.resume_session) == (
         "codex",
-        "gpt-new",
-        "sess-001",
+        "gpt-later",
+        "new-id",
     )
 
 
@@ -346,7 +335,8 @@ async def test_interagent_disappearance_before_stale_retry_preserves_history(
 
     async def disappear(_request: object) -> CLIResponse:
         orch_ia._providers._codex_cache_fn = lambda: CodexModelCache(
-            datetime.now(UTC).isoformat(), [CodexModelInfo("gpt-other", "other", "", ("low",), "low", True)]
+            datetime.now(UTC).isoformat(),
+            [CodexModelInfo("gpt-other", "other", "", ("low",), "low", True)],
         )
         return CLIResponse(result="No conversation found with session ID: sess-001", is_error=True)
 

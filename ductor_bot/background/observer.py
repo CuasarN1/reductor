@@ -48,7 +48,7 @@ class BackgroundObserver:
     def submit(
         self,
         sub: BackgroundSubmit,
-        exec_config: TaskExecutionConfig,
+        exec_config: TaskExecutionConfig | None,
     ) -> str:
         """Submit a background task. Returns task_id."""
         active = sum(
@@ -61,7 +61,10 @@ class BackgroundObserver:
             raise ValueError(msg)
 
         task_id = secrets.token_hex(4)
-        has_session_override = bool(sub.provider_override)
+        if exec_config is None and not (
+            sub.session_name and self._cli_service and sub.provider_override and sub.model_override
+        ):
+            raise ValueError("A named session requires a bound CLI target")
         bg_task = BackgroundTask(
             task_id=task_id,
             chat_id=sub.chat_id,
@@ -71,8 +74,8 @@ class BackgroundObserver:
             user_id=sub.user_id,
             reasoning_effort=sub.reasoning_effort_override,
             model_selection_origin=sub.model_selection_origin,
-            provider=sub.provider_override if has_session_override else exec_config.provider,
-            model=sub.model_override if has_session_override else exec_config.model,
+            provider=sub.provider_override or (exec_config.provider if exec_config else ""),
+            model=sub.model_override or (exec_config.model if exec_config else ""),
             submitted_at=time.monotonic(),
             context_window=sub.context_window,
             inherit_topic_context=sub.inherit_topic_context,
@@ -120,10 +123,11 @@ class BackgroundObserver:
             await asyncio.gather(*cancelled, return_exceptions=True)
         self._tasks.clear()
 
-    async def _run(self, bg_task: BackgroundTask, exec_config: TaskExecutionConfig) -> None:
+    async def _run(self, bg_task: BackgroundTask, exec_config: TaskExecutionConfig | None) -> None:
         if bg_task.session_name and self._cli_service:
             await self._run_with_session(bg_task)
         else:
+            assert exec_config is not None
             await self._run_oneshot(bg_task, exec_config)
 
     async def _run_oneshot(self, bg_task: BackgroundTask, exec_config: TaskExecutionConfig) -> None:
@@ -240,7 +244,7 @@ class BackgroundObserver:
                     provider=bg_task.provider,
                     model=bg_task.model,
                     session_name=bg_task.session_name,
-                    session_id=response.session_id or "",
+                    session_id=(response.session_id or "") if not response.is_error else "",
                 )
             )
         except asyncio.CancelledError:

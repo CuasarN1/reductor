@@ -18,6 +18,7 @@ from ductor_bot.config import (
 )
 from ductor_bot.i18n import t
 from ductor_bot.model_policy import (
+    SelectedModelTarget,
     can_switch_models,
     filter_allowed_models,
     filter_allowed_reasoning_efforts,
@@ -389,6 +390,27 @@ async def switch_model(  # noqa: C901, PLR0911, PLR0912, PLR0915
             effective_model = available[0] if available else ""
         if not effective_model:
             return no_models_available_text()
+    if not automatic and orch._providers.has_verified_inventory(new_provider):
+        if reasoning_effort and not is_reasoning_effort_allowed(
+            orch._config, user_id, reasoning_effort
+        ):
+            return reasoning_denied_text(reasoning_effort)
+        try:
+            target = orch._providers.resolve_preference(
+                SelectedModelTarget(effective_model, new_provider, reasoning_effort), user_id
+            )
+        except ValueError as exc:
+            return str(exc)
+        if target.preferred_model:
+            # This is a local recovery binding, never a global config change.
+            await orch._sessions.resolve_session(
+                key,
+                provider=target.provider,
+                model=target.model,
+                preferred_model=target.preferred_model,
+                model_origin="manual",
+            )
+            return t("model.replaced", old=model_id, new=target.model)
     if validation_error := _validate_codex_model_available(orch, effective_model):
         return validation_error
     if not is_model_allowed(orch._config, user_id, effective_model, provider=new_provider):
@@ -412,7 +434,10 @@ async def switch_model(  # noqa: C901, PLR0911, PLR0912, PLR0915
         and reasoning_effort is None
         and not (
             active_session
-            and active_session.model_origin != ("automatic" if automatic else "manual")
+            and (
+                active_session.model_origin != ("automatic" if automatic else "manual")
+                or active_session.preferred_model
+            )
         )
     ):
         return t("model.already_running", model=model_id)
@@ -429,6 +454,8 @@ async def switch_model(  # noqa: C901, PLR0911, PLR0912, PLR0915
         new_provider,
     )
 
+    if active_session and active_session.provider_models.get(new_provider) != effective_model:
+        resume_session_id, resume_message_count = "", 0
     if not same_model:
         await orch._process_registry.kill_by_chat_topic(key.chat_id, key.topic_id)
     if active_session is None:

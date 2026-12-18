@@ -1130,7 +1130,9 @@ class TestWebhookWake:
         from ductor_bot.bus.envelope import LockMode, Origin
         from ductor_bot.session.key import SessionKey
 
-        orch.handle_message.assert_called_once_with(SessionKey(chat_id=1), "Wake prompt")
+        orch.handle_message.assert_called_once_with(
+            SessionKey(chat_id=1), "Wake prompt", allow_recovery=False
+        )
         tg_bot._bus.submit.assert_called_once()
         env = tg_bot._bus.submit.call_args.args[0]
         assert env.origin is Origin.WEBHOOK_WAKE

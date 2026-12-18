@@ -24,10 +24,12 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from ductor_bot.cli.types import AgentRequest
 from ductor_bot.errors import CLIError
+from ductor_bot.model_policy import SelectedModelTarget
 from ductor_bot.orchestrator.privacy import (
     GLOBAL_MEMORY_RELATIVE_PATH,
     apply_memory_scope_to_prompt,
@@ -45,6 +47,13 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True)
+class SilentTarget:
+    target: SelectedModelTarget
+    session_id: str | None
+    window: int | None = None
+
+
 class MemoryFlusher:
     """Tracks pre-compaction boundary events and runs silent flush + compact turns."""
 
@@ -56,7 +65,7 @@ class MemoryFlusher:
         paths: DuctorPaths,
         *,
         lock_pool: LockPool | None = None,
-        session_resolver: Callable[[SessionKey, SessionData], Awaitable[SessionData | None]]
+        session_resolver: Callable[[SessionKey, SessionData], Awaitable[SilentTarget | None]]
         | None = None,
     ) -> None:
         self._config = config
@@ -82,9 +91,11 @@ class MemoryFlusher:
             return contextlib.nullcontext()
         return self._lock_pool.get(key.lock_key)
 
-    async def _current_session(self, key: SessionKey, snapshot: SessionData) -> SessionData | None:
+    async def _current_session(self, key: SessionKey, snapshot: SessionData) -> SilentTarget | None:
         if self._session_resolver is None:
-            return snapshot
+            return SilentTarget(
+                SelectedModelTarget(snapshot.model, snapshot.provider), snapshot.session_id
+            )
         return await self._session_resolver(key, snapshot)
 
     def mark_boundary(self, key: SessionKey) -> None:
@@ -140,12 +151,17 @@ class MemoryFlusher:
         try:
             async with self._session_lock(key):
                 current = await self._current_session(key, session)
-                if current is None:
+                if current is None or not current.session_id:
+                    # A flush needs the original conversation. Compaction below
+                    # can still run from the scoped memory file alone.
                     return
                 request = AgentRequest(
                     prompt=apply_memory_scope_to_prompt(self._config.flush_prompt, memory_path),
-                    model_override=current.model,
-                    provider_override=current.provider,
+                    model_override=current.target.model,
+                    provider_override=current.target.provider,
+                    reasoning_effort_override=current.target.reasoning_effort,
+                    context_window_override=current.window,
+                    user_id=key.user_id,
                     model_selection_origin="infrastructure",
                     chat_id=key.chat_id,
                     topic_id=key.topic_id,
@@ -185,8 +201,11 @@ class MemoryFlusher:
                     return
                 request = AgentRequest(
                     prompt=prompt,
-                    model_override=current.model,
-                    provider_override=current.provider,
+                    model_override=current.target.model,
+                    provider_override=current.target.provider,
+                    reasoning_effort_override=current.target.reasoning_effort,
+                    context_window_override=current.window,
+                    user_id=key.user_id,
                     model_selection_origin="infrastructure",
                     chat_id=key.chat_id,
                     topic_id=key.topic_id,

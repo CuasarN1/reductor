@@ -138,8 +138,7 @@ def _parse_response(raw: str) -> list[CodexModelInfo]:
             return []
         data = result.get("data")
         if not isinstance(data, list) or not all(
-            isinstance(m, dict) and isinstance(m.get("id"), str) and m["id"].strip()
-            for m in data
+            isinstance(m, dict) and isinstance(m.get("id"), str) and m["id"].strip() for m in data
         ):
             return []
         return [_parse_model(m) for m in data]
@@ -154,13 +153,15 @@ def _parse_model(entry: dict[str, object]) -> CodexModelInfo:
     efforts = tuple(
         e["reasoningEffort"]
         for e in (efforts_raw if isinstance(efforts_raw, list) else [])
-        if isinstance(e, dict) and "reasoningEffort" in e
+        if isinstance(e, dict)
+        and isinstance(e.get("reasoningEffort"), str)
+        and e["reasoningEffort"]
     )
     return CodexModelInfo(
         id=str(entry.get("id", "")),
         display_name=str(entry.get("displayName", "")),
         description=str(entry.get("description", "")),
-        supported_efforts=efforts or ("medium",),
+        supported_efforts=efforts,
         default_effort=str(entry.get("defaultReasoningEffort", "medium")),
         is_default=bool(entry.get("isDefault", False)),
         is_recommended=bool(entry.get("isRecommended", entry.get("recommended", False))),

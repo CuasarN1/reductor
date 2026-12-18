@@ -152,6 +152,8 @@ class CodexCLI(BaseCLI):
         # /model changes apply on resume, matching Claude's per-turn --model.
         if cfg.model:
             cmd += ["--model", cfg.model]
+        if cfg.reasoning_effort and cfg.reasoning_effort != "default":
+            cmd += ["-c", f"model_reasoning_effort={cfg.reasoning_effort}"]
         cmd += self._context_flags()
         cmd += ["--", session_id]
         cmd.append("-")

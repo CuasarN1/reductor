@@ -109,7 +109,7 @@ async def _prepare_context_window(
     return window, changed
 
 
-async def _prepare_normal(  # noqa: C901, PLR0912, PLR0915
+async def _prepare_normal(  # noqa: C901, PLR0912
     orch: Orchestrator,
     key: SessionKey,
     text: str,
@@ -123,68 +123,35 @@ async def _prepare_normal(  # noqa: C901, PLR0912, PLR0915
     model_selection_origin: ModelSelectionOrigin = (
         "user" if model_override is not None else "infrastructure"
     )
-    reasoning_effort_override: str | None = None
-    selected = None
-    active = None
-    has_execution_history = False
+    active = await orch._sessions.get_active(key)
+    has_execution_history = bool(
+        active
+        and any(
+            bucket.session_id or bucket.message_count
+            for bucket in active.provider_sessions.values()
+        )
+    )
+    session_target = None
+    if (
+        model_override is None
+        and active
+        and active.model != AUTO_MODEL_SELECTOR
+        and (has_execution_history or active.model_origin != "automatic" or active.preferred_model)
+    ):
+        session_target = SelectedModelTarget(
+            active.model, active.provider, preferred_model=active.preferred_model
+        )
+    selected = await orch.resolve_policy_execution_target(
+        key,
+        text,
+        model_override=model_override,
+        selection_origin=model_selection_origin,
+        session_target=session_target,
+    )
+    req_model, req_provider = selected.model, selected.provider
     if model_override is None:
-        active = await orch._sessions.get_active(key)
-        has_execution_history = bool(
-            active
-            and any(
-                provider_session.session_id or provider_session.message_count > 0
-                for provider_session in active.provider_sessions.values()
-            )
-        )
-        # An LLM-router model decision is a session target, not a per-turn
-        # target.  Follow-ups may reclassify Codex reasoning effort, but their
-        # candidate pool is pinned so they cannot lose conversation context or
-        # undo a persistent /model switch.
-        session_target = None
-        persisted_pin = bool(
-            active
-            and active.model_origin
-            in {"manual", "configured", "policy", "infrastructure", "legacy"}
-            and active.model != AUTO_MODEL_SELECTOR
-        )
-        if active and (has_execution_history or persisted_pin):
-            assert active is not None
-            if orch._providers.is_available_model(
-                active.provider, active.model
-            ) or not orch._providers.has_verified_inventory(active.provider):
-                session_target = SelectedModelTarget(model=active.model, provider=active.provider)
-            elif persisted_pin:
-                raise PinnedModelUnavailableError(t("model.pinned_unavailable", model=active.model))
-            elif orch._providers.has_verified_inventory(active.provider):
-                logger.warning(
-                    "Pinned session model unavailable provider=%s model=%s; selecting new target",
-                    active.provider,
-                    active.model,
-                )
-                await orch._sessions.reset_provider_session(key, active.provider, active.model)
-        if session_target is None and orch._config.model != AUTO_MODEL_SELECTOR:
-            configured_provider = orch.models.provider_for(orch._config.model)
-            if orch._providers.has_verified_inventory(
-                configured_provider
-            ) and not orch._providers.is_available_model(configured_provider, orch._config.model):
-                raise PinnedModelUnavailableError(
-                    t("model.pinned_unavailable", model=orch._config.model)
-                )
-        selected = await orch.select_execution_target(key, text, session_target=session_target)
-    if selected is not None:
-        requested_model = selected.model
-        req_provider = selected.provider
         model_selection_origin = "policy"
-        reasoning_effort_override = selected.reasoning_effort
-    else:
-        requested_model = model_override or orch._config.model
-        if requested_model == AUTO_MODEL_SELECTOR:
-            auto_target = orch.automatic_default_target(key)
-            if auto_target is None:
-                raise ValueError("No available model satisfies the current model policy")
-            requested_model = auto_target.model
-        req_provider = orch.models.provider_for(requested_model)
-    req_model = requested_model
+    reasoning_effort_override = selected.reasoning_effort
     persisted_origin: str | None = None
     if model_override is not None:
         persisted_origin = "manual"
@@ -200,7 +167,7 @@ async def _prepare_normal(  # noqa: C901, PLR0912, PLR0915
         key,
         provider=req_provider,
         model=req_model,
-        preserve_existing_target=model_override is None and model_selection_origin != "policy",
+        preferred_model=selected.preferred_model,
         model_origin=persisted_origin,
     )
     req_model = session.model
@@ -258,6 +225,16 @@ async def _prepare_normal(  # noqa: C901, PLR0912, PLR0915
     timeout_secs = resolve_timeout(orch._config, "normal")
     request = AgentRequest(
         prompt=prompt,
+        model_notice=(
+            t("model.replaced", old=selected.preferred_model, new=req_model)
+            if selected.preferred_model
+            and (
+                not active
+                or active.model != req_model
+                or active.preferred_model != selected.preferred_model
+            )
+            else ""
+        ),
         append_system_prompt=append_prompt,
         model_override=req_model,
         provider_override=req_provider,
@@ -444,6 +421,7 @@ async def _maybe_recover_session(  # noqa: PLR0913
     response: AgentResponse,
     *,
     model_override: str | None,
+    allow_recovery: bool = True,
     streaming: bool = False,
     cbs: StreamingCallbacks | None = None,
 ) -> _RecoveryOutcome:
@@ -459,6 +437,9 @@ async def _maybe_recover_session(  # noqa: PLR0913
         _reg.was_aborted(key.chat_id)
         or _reg.was_aborted_topic(key.chat_id, key.topic_id)
         or _reg.was_interrupted(key.chat_id)
+        or not allow_recovery
+        or request.model_notice
+        or session.preferred_model
         or not _needs_session_recovery(response)
     ):
         return _RecoveryOutcome(
@@ -507,15 +488,11 @@ async def _recover_session(
     active = await orch._sessions.get_active(key)
     if (
         active is not None
-        and active.model_origin in {"manual", "configured", "policy", "infrastructure", "legacy"}
         and orch._providers.has_verified_inventory(active.provider)
         and not orch._providers.is_available_model(active.provider, active.model)
     ):
         raise PinnedModelUnavailableError(t("model.pinned_unavailable", model=active.model))
-    if ctx.model_override is not None:
-        model_name = ctx.model_override
-        provider_name = orch.models.provider_for(model_name)
-    elif active is not None:
+    if active is not None:
         model_name, provider_name = active.model, active.provider
     else:
         model_name, provider_name = orch.resolve_runtime_target(orch._config.model)
@@ -530,6 +507,8 @@ async def _recover_session(
         await cb.on_system_status("recovering")
 
     request, session = await _prepare_normal(orch, key, text, model_override=ctx.model_override)
+    if (request.provider_override, request.model_override) != (provider_name, model_name):
+        raise PinnedModelUnavailableError(t("model.pinned_unavailable", model=model_name))
     if ctx.streaming:
         response = await orch._cli_service.execute_streaming(
             request,
@@ -626,13 +605,14 @@ async def _gemini_missing_config_key_warning(
     return OrchestratorResult(text=t("gemini.missing_key"))
 
 
-async def normal(  # noqa: C901, PLR0911
+async def normal(  # noqa: C901, PLR0911, PLR0912, PLR0913
     orch: Orchestrator,
     key: SessionKey,
     text: str,
     *,
     model_override: str | None = None,
     is_recovery: bool = False,
+    allow_recovery: bool = True,
 ) -> OrchestratorResult:
     """Handle normal conversation with session resume."""
     logger.info("Normal flow starting")
@@ -640,7 +620,7 @@ async def normal(  # noqa: C901, PLR0911
         return denial
     try:
         request, session = await _prepare_normal(orch, key, text, model_override=model_override)
-    except PinnedModelUnavailableError as exc:
+    except ValueError as exc:
         return OrchestratorResult(text=str(exc))
     if denial := _model_policy_denial(orch, request):
         return denial
@@ -653,7 +633,14 @@ async def normal(  # noqa: C901, PLR0911
     try:
         response = await orch._cli_service.execute(request)
         outcome = await _maybe_recover_session(
-            orch, key, text, request, session, response, model_override=model_override
+            orch,
+            key,
+            text,
+            request,
+            session,
+            response,
+            model_override=model_override,
+            allow_recovery=allow_recovery and not is_recovery,
         )
         if outcome.failed_result is not None:
             return outcome.failed_result
@@ -690,6 +677,8 @@ async def normal(  # noqa: C901, PLR0911
         result = _finish_normal(
             response, session, orch._config.session_age_warning_hours, model_name=req_model
         )
+        if request.model_notice:
+            result.text = f"{request.model_notice}\n\n{result.text}"
         if session_recovered:
             result.text = f"{_session_recovered_msg()}\n\n{result.text}"
         return result  # noqa: TRY300
@@ -699,7 +688,7 @@ async def normal(  # noqa: C901, PLR0911
         orch._inflight_tracker.complete(key.chat_id)
 
 
-async def normal_streaming(  # noqa: C901, PLR0911
+async def normal_streaming(  # noqa: C901, PLR0911, PLR0912
     orch: Orchestrator,
     key: SessionKey,
     text: str,
@@ -713,7 +702,7 @@ async def normal_streaming(  # noqa: C901, PLR0911
         return denial
     try:
         request, session = await _prepare_normal(orch, key, text, model_override=model_override)
-    except PinnedModelUnavailableError as exc:
+    except ValueError as exc:
         return OrchestratorResult(text=str(exc))
     if denial := _model_policy_denial(orch, request):
         return denial
@@ -725,6 +714,8 @@ async def normal_streaming(  # noqa: C901, PLR0911
     _begin_inflight(orch, request, session, is_recovery=False)
     try:
         cb = cbs or StreamingCallbacks()
+        if request.model_notice and cb.on_text_delta:
+            await cb.on_text_delta(f"{request.model_notice}\n\n")
 
         async def _on_compact() -> None:
             if orch._memory_flusher is not None:
@@ -781,9 +772,12 @@ async def normal_streaming(  # noqa: C901, PLR0911
         _schedule_memory_flush(orch, key, session)
         logger.info("Streaming flow completed")
         req_model, _prov = _request_target(orch, request)
-        return _finish_normal(
+        result = _finish_normal(
             response, session, orch._config.session_age_warning_hours, model_name=req_model
         )
+        if request.model_notice:
+            result.text = f"{request.model_notice}\n\n{result.text}"
+        return result  # noqa: TRY300
     except PinnedModelUnavailableError as exc:
         return OrchestratorResult(text=str(exc))
     finally:
@@ -910,39 +904,20 @@ async def named_session_flow(  # noqa: PLR0911
     if ns.status == "running":
         return OrchestratorResult(text=t("session.still_running", name=session_name))
 
-    tag = f"**[{session_name} | {ns.provider}]**\n"
+    old_model = ns.model
     try:
-        selected = await orch.resolve_policy_execution_target(
-            key,
-            text,
-            selection_origin="infrastructure",
-            session_target=SelectedModelTarget(
-                model=ns.model,
-                provider=ns.provider,
-                reasoning_effort=ns.reasoning_effort or None,
-            ),
-        )
+        ns = await orch.bind_named_followup(key, ns, text)
     except ValueError as exc:
         return OrchestratorResult(text=str(exc))
-    orch._named_sessions.update_reasoning_effort(
-        key.chat_id,
-        session_name,
-        selected.reasoning_effort or "",
-    )
-    context_window = await orch.topic_context_window(key, ns.provider, ns.model)
-    orch._named_sessions.set_context_window(
-        key.chat_id,
-        session_name,
-        context_window,
-        orch.context_signature(ns.provider, ns.model, context_window),
-    )
-    orch._named_sessions.mark_running(key.chat_id, session_name, text)
+    tag = f"**[{session_name} | {ns.provider}]**\n"
+    if ns.preferred_model and old_model != ns.model:
+        tag += t("model.replaced", old=old_model, new=ns.model) + "\n"
     request = AgentRequest(
         prompt=text,
         model_override=ns.model,
         provider_override=ns.provider,
-        reasoning_effort_override=selected.reasoning_effort,
-        context_window_override=context_window,
+        reasoning_effort_override=ns.reasoning_effort or None,
+        context_window_override=ns.context_window,
         inherit_topic_context=key.transport == "tg",
         model_selection_origin="infrastructure",
         chat_id=key.chat_id,
@@ -994,39 +969,20 @@ async def named_session_streaming(  # noqa: C901, PLR0911
         return OrchestratorResult(text=t("session.still_running", name=session_name))
 
     cb = cbs or StreamingCallbacks()
-    tag = f"**[{session_name} | {ns.provider}]**\n"
+    old_model = ns.model
     try:
-        selected = await orch.resolve_policy_execution_target(
-            key,
-            text,
-            selection_origin="infrastructure",
-            session_target=SelectedModelTarget(
-                model=ns.model,
-                provider=ns.provider,
-                reasoning_effort=ns.reasoning_effort or None,
-            ),
-        )
+        ns = await orch.bind_named_followup(key, ns, text)
     except ValueError as exc:
         return OrchestratorResult(text=str(exc))
-    orch._named_sessions.update_reasoning_effort(
-        key.chat_id,
-        session_name,
-        selected.reasoning_effort or "",
-    )
-    context_window = await orch.topic_context_window(key, ns.provider, ns.model)
-    orch._named_sessions.set_context_window(
-        key.chat_id,
-        session_name,
-        context_window,
-        orch.context_signature(ns.provider, ns.model, context_window),
-    )
-    orch._named_sessions.mark_running(key.chat_id, session_name, text)
+    tag = f"**[{session_name} | {ns.provider}]**\n"
+    if ns.preferred_model and old_model != ns.model:
+        tag += t("model.replaced", old=old_model, new=ns.model) + "\n"
     request = AgentRequest(
         prompt=text,
         model_override=ns.model,
         provider_override=ns.provider,
-        reasoning_effort_override=selected.reasoning_effort,
-        context_window_override=context_window,
+        reasoning_effort_override=ns.reasoning_effort or None,
+        context_window_override=ns.context_window,
         inherit_topic_context=key.transport == "tg",
         model_selection_origin="infrastructure",
         chat_id=key.chat_id,
@@ -1129,8 +1085,10 @@ async def heartbeat_flow(
 
     request = AgentRequest(
         prompt=effective_prompt,
-        model_override=current.model,
-        provider_override=current.provider,
+        model_override=current.target.model,
+        provider_override=current.target.provider,
+        reasoning_effort_override=current.target.reasoning_effort,
+        context_window_override=current.window,
         model_selection_origin="infrastructure",
         chat_id=key.chat_id,
         topic_id=key.topic_id,
@@ -1143,7 +1101,7 @@ async def heartbeat_flow(
 
     response = await orch._cli_service.execute(request)
     if response.is_error:
-        logger.warning("Heartbeat CLI error result=%s", response.result[:200])
+        logger.warning("Heartbeat CLI error")
         return None
 
     alert_text = _strip_ack_token(response.result, effective_ack)
@@ -1151,6 +1109,7 @@ async def heartbeat_flow(
         logger.info("Heartbeat OK (suppressed)")
         return None
 
-    await _update_session(orch, current, response)
+    if current.session_id:
+        await _update_session(orch, session, response)
     logger.info("Heartbeat alert chars=%d", len(alert_text))
     return alert_text

@@ -242,9 +242,9 @@ async def test_model_update_without_provider_switch(tmp_path: Path) -> None:
     s2, is_new = await mgr.resolve_session(
         key=SessionKey(chat_id=1), provider="codex", model="gpt-5.2-codex"
     )
-    assert is_new is False
-    assert s2.session_id == "codex-session-id"
-    assert s2.provider == "codex"
+    assert is_new
+    assert s2.session_id == ""
+    assert s2.previous_binding["session_id"] == "codex-session-id"
     assert s2.model == "gpt-5.2-codex"
 
 
@@ -259,8 +259,9 @@ async def test_legacy_session_without_model_is_migrated_on_resolve(tmp_path: Pat
     s1, is_new = await mgr.resolve_session(
         key=SessionKey(chat_id=1), provider="codex", model="gpt-5.2-codex"
     )
-    assert is_new is False
-    assert s1.session_id == "legacy-sid"
+    assert is_new
+    assert s1.session_id == ""
+    assert s1.previous_binding["session_id"] == "legacy-sid"
     assert s1.provider == "codex"
     assert s1.model == "gpt-5.2-codex"
 
@@ -305,7 +306,7 @@ async def test_sync_session_target_does_not_overwrite_metrics_from_stale_snapsho
     assert before_sync is not None
     assert before_sync.message_count == 2
 
-    await mgr.sync_session_target(stale, provider="claude", model="opus")
+    await mgr.sync_session_target(stale, provider=base.provider, model=base.model)
     after_sync = await mgr.get_active(SessionKey(chat_id=1))
     assert after_sync is not None
     assert after_sync.message_count == 2

@@ -543,7 +543,7 @@ class CronObserver(BaseTaskObserver):
             return
 
         if result.execution is None:
-            logger.error("CLI not found for cron job %s", job_id)
+            logger.error("Cron job %s could not start status=%s", job_id, result.status)
             await self._deliver_result(
                 job_id,
                 job_title,

@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
-
 import asyncio
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -23,7 +22,9 @@ from ductor_bot.workspace.paths import DuctorPaths
 
 
 def _cache(name: str) -> CodexModelCache:
-    return CodexModelCache(datetime.now(UTC).isoformat(), [CodexModelInfo(name, name, "", ("low",), "low", True)])
+    return CodexModelCache(
+        datetime.now(UTC).isoformat(), [CodexModelInfo(name, name, "", ("low",), "low", True)]
+    )
 
 
 def _setup(
@@ -151,6 +152,7 @@ async def test_concurrent_blank_binding_persists_once_before_requests(
 ) -> None:
     _orch, hub, registry, _cli = _setup(workspace, tmp_path, _cache("gpt-new"))
     entry = registry.create(_submit(), "", "")
+    registry.taskmemory_path(entry.task_id).write_text("# Task\n## Progress\nReady for review")
     route = AsyncMock(return_value=await hub._route_handlers["main"](_submit(), None))
     hub.set_route_handler("main", route)
     requests = await asyncio.gather(
@@ -172,6 +174,7 @@ async def test_legacy_recovery_without_id_resolves_fresh_target(
 ) -> None:
     _orch, hub, registry, cli = _setup(workspace, tmp_path, _cache("gpt-new"))
     entry = registry.create(_submit(), "", "")
+    registry.taskmemory_path(entry.task_id).write_text("# Task\n## Progress\nReady for review")
     registry.update_status(entry.task_id, "failed")
     hub.resume(entry.task_id, "retry")
     await asyncio.sleep(0.1)
@@ -261,6 +264,7 @@ async def test_routed_resume_of_legacy_blank_entry_starts_fresh(
 ) -> None:
     _orch, hub, registry, cli = _setup(workspace, tmp_path, _cache("gpt-new"))
     entry = registry.create(_submit(), "", "")
+    registry.taskmemory_path(entry.task_id).write_text("# Task\n## Progress\nReady for review")
     registry.update_status(entry.task_id, "failed")
     await hub.resume_routed(entry.task_id, "continue")
     await asyncio.sleep(0.1)
@@ -282,6 +286,7 @@ async def test_old_blank_json_user_origin_migrates_to_policy_origin(
         default=ModelPolicyRule(allowed_models=["gpt-new"], allow_model_switch=False),
     )
     entry = registry.create(_submit(), "", "")
+    registry.taskmemory_path(entry.task_id).write_text("# Task\n## Progress\nReady for review")
     registry.update_status(entry.task_id, "failed", model_selection_origin="user")
     hub.resume(entry.task_id, "retry")
     await asyncio.sleep(0.1)
@@ -301,6 +306,7 @@ async def test_routed_resume_binds_identity_and_clears_unknown_id_in_one_durable
 
     _orch, hub, registry, cli = _setup(workspace, tmp_path, _cache("gpt-new"))
     entry = registry.create(_submit(), "", "")
+    registry.taskmemory_path(entry.task_id).write_text("# Task\n## Progress\nReady for review")
     registry.update_status(entry.task_id, "failed", session_id="unknown-legacy-id")
     snapshots: list[tuple[str, str, str, str]] = []
 
@@ -332,6 +338,7 @@ async def test_registry_write_failure_keeps_old_targetless_state_and_skips_cli(
 ) -> None:
     _orch, hub, registry, cli = _setup(workspace, tmp_path, _cache("gpt-new"))
     entry = registry.create(_submit(), "", "")
+    registry.taskmemory_path(entry.task_id).write_text("# Task\n## Progress\nReady for review")
     registry.update_status(entry.task_id, "failed", session_id="unknown-legacy-id")
     with (
         patch("ductor_bot.tasks.registry.atomic_json_save", side_effect=OSError("write failed")),
@@ -353,6 +360,7 @@ async def test_directory_fsync_failure_leaves_only_complete_bound_disk_state(
 
     _orch, hub, registry, cli = _setup(workspace, tmp_path, _cache("gpt-new"))
     entry = registry.create(_submit(), "", "")
+    registry.taskmemory_path(entry.task_id).write_text("# Task\n## Progress\nReady for review")
     registry.update_status(entry.task_id, "failed", session_id="unknown-legacy-id")
     original_fsync = os.fsync
     calls = 0
@@ -388,6 +396,7 @@ async def test_partial_legacy_pin_clears_unattributed_session_atomically(
 ) -> None:
     _orch, hub, registry, cli = _setup(workspace, tmp_path, _cache("gpt-new"))
     entry = registry.create(_submit(), provider, model)
+    registry.taskmemory_path(entry.task_id).write_text("# Task\n## Progress\nReady for review")
     registry.update_status(entry.task_id, "failed", session_id="unknown-legacy-id")
     await hub.resume_routed(entry.task_id, "continue")
     await asyncio.sleep(0.1)
@@ -404,6 +413,7 @@ async def test_saved_target_retains_attributed_session_on_routed_resume(
 ) -> None:
     _orch, hub, registry, cli = _setup(workspace, tmp_path, _cache("gpt-new"))
     entry = registry.create(_submit(), "codex", "gpt-new")
+    registry.taskmemory_path(entry.task_id).write_text("# Task\n## Progress\nReady for review")
     registry.update_status(entry.task_id, "done", session_id="attributed-id")
     await hub.resume_routed(entry.task_id, "continue")
     await asyncio.sleep(0.1)
@@ -420,6 +430,7 @@ async def test_context_change_clears_session_in_same_identity_write(
 
     _orch, hub, registry, cli = _setup(workspace, tmp_path, _cache("gpt-new"))
     entry = registry.create(_submit(), "codex", "gpt-new")
+    registry.taskmemory_path(entry.task_id).write_text("# Task\n## Progress\nReady for review")
     registry.update_status(
         entry.task_id,
         "done",
@@ -459,6 +470,7 @@ async def test_crash_after_bound_write_reloads_safe_and_retries_fresh(
 ) -> None:
     _orch, hub, registry, cli = _setup(workspace, tmp_path, _cache("gpt-new"))
     entry = registry.create(_submit(), "", "")
+    registry.taskmemory_path(entry.task_id).write_text("# Task\n## Progress\nReady for review")
     registry.update_status(entry.task_id, "failed", session_id="unknown-legacy-id")
     with (
         patch.object(hub, "resume", side_effect=RuntimeError("crash before spawn")),
@@ -482,6 +494,7 @@ async def test_cancel_during_routing_leaves_targetless_identity_unchanged(
 ) -> None:
     _orch, hub, registry, cli = _setup(workspace, tmp_path, _cache("gpt-new"))
     entry = registry.create(_submit(), "", "")
+    registry.taskmemory_path(entry.task_id).write_text("# Task\n## Progress\nReady for review")
     registry.update_status(entry.task_id, "failed", session_id="unknown-legacy-id")
     entered = asyncio.Event()
     release = asyncio.Event()
@@ -513,6 +526,7 @@ async def test_emulated_windows_routed_resume_commits_and_executes(
 
     _orch, hub, registry, cli = _setup(workspace, tmp_path, _cache("gpt-new"))
     entry = registry.create(_submit(), "", "")
+    registry.taskmemory_path(entry.task_id).write_text("# Task\n## Progress\nReady for review")
     registry.update_status(entry.task_id, "failed", session_id="unknown-legacy-id")
     with (
         patch("ductor_bot.infra.atomic_io._native_windows", return_value=True),
@@ -528,4 +542,89 @@ async def test_emulated_windows_routed_resume_commits_and_executes(
     reloaded = TaskRegistry(tmp_path / "tasks.json", tmp_path / "tasks").get(entry.task_id)
     assert reloaded is not None
     assert (reloaded.provider, reloaded.model, reloaded.session_id) == ("codex", "gpt-new", "saved")
+    await hub.shutdown()
+
+
+@pytest.mark.parametrize("routed", [False, True])
+async def test_retired_task_resumes_from_checkpoint_after_restart(
+    workspace: tuple[DuctorPaths, AgentConfig], tmp_path: Path, routed: bool
+) -> None:
+    orch, hub, registry, cli = _setup(workspace, tmp_path, _cache("gpt-next"))
+    submit = _submit()
+    submit.prompt = "ORIGINAL ACTION MUST NOT BE REPLAYED"
+    entry = registry.create(submit, "codex", "gpt-old", thinking="high")
+    registry.update_status(entry.task_id, "running", session_id="old-id")
+    registry.taskmemory_path(entry.task_id).write_text(
+        "# Task\n## Progress\nPayment sent. Only verify the receipt."
+    )
+    registry = TaskRegistry(tmp_path / "tasks.json", tmp_path / "tasks")
+    hub._registry = registry
+    assert registry.get(entry.task_id).status == "failed"
+
+    async def verify(request: AgentRequest) -> AgentResponse:
+        saved = TaskRegistry(tmp_path / "tasks.json", tmp_path / "tasks").get(entry.task_id)
+        assert (saved.provider, saved.model, saved.thinking) == ("codex", "gpt-next", "low")
+        assert saved.preferred_model == "gpt-old"
+        assert saved.previous_session_id == "old-id"
+        assert saved.session_id == ""
+        assert request.resume_session is None
+        assert request.model_override == "gpt-next"
+        assert "Payment sent" in request.prompt
+        assert "inspect receipt" in request.prompt
+        assert submit.prompt not in request.prompt
+        return AgentResponse("ok", session_id="new-id")
+
+    cli.execute = AsyncMock(side_effect=verify)
+    if routed:
+        await hub.resume_routed(entry.task_id, "inspect receipt")
+    else:
+        hub.resume(entry.task_id, "inspect receipt")
+    await hub._in_flight[entry.task_id].asyncio_task
+    assert registry.get(entry.task_id).session_id == "new-id"
+    cli.execute.assert_awaited_once()
+    orch._providers._codex_cache_fn = lambda: _cache("gpt-old")
+    cli.execute = AsyncMock(return_value=AgentResponse("ok", session_id="restored"))
+    await hub.resume_routed(entry.task_id, "check again")
+    await hub._in_flight[entry.task_id].asyncio_task
+    assert cli.execute.call_args.args[0].resume_session is None
+    assert registry.get(entry.task_id).model == "gpt-old"
+    await hub.shutdown()
+
+
+@pytest.mark.parametrize("routed", [False, True])
+@pytest.mark.parametrize("configured", [False, True])
+async def test_retired_new_task_binds_before_launch(
+    workspace: tuple[DuctorPaths, AgentConfig], tmp_path: Path, routed: bool, configured: bool
+) -> None:
+    orch, hub, registry, cli = _setup(workspace, tmp_path, _cache("gpt-next"))
+    submit = _submit()
+    if configured:
+        orch.config.model = "gpt-old"
+    else:
+        submit.model_override = "gpt-old"
+        submit.provider_override = "codex"
+        submit.thinking_override = "high"
+    task_id = await hub.submit_routed(submit) if routed else hub.submit(submit)
+    await hub._in_flight[task_id].asyncio_task
+    saved = registry.get(task_id)
+    assert (saved.model, saved.preferred_model, saved.session_id) == (
+        "gpt-next",
+        "gpt-old",
+        "saved",
+    )
+    assert cli.execute.call_args.args[0].model_override == "gpt-next"
+    await hub.shutdown()
+
+
+async def test_retired_task_missing_checkpoint_preserves_state(
+    workspace: tuple[DuctorPaths, AgentConfig], tmp_path: Path
+) -> None:
+    _orch, hub, registry, cli = _setup(workspace, tmp_path, _cache("gpt-next"))
+    entry = registry.create(_submit(), "codex", "gpt-old")
+    registry.update_status(entry.task_id, "failed", session_id="previous", num_turns=3)
+    before = entry.to_dict()
+    with pytest.raises(ValueError, match="TASKMEMORY"):
+        await hub.resume_routed(entry.task_id, "retry")
+    cli.execute.assert_not_awaited()
+    assert registry.get(entry.task_id).to_dict() == before
     await hub.shutdown()

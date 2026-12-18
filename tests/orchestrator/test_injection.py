@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -20,7 +19,14 @@ def _make_orch(active: Any) -> MagicMock:
     orch._config.cli_timeout = 60
     orch._config.model = "opus"
     orch.resolve_runtime_target.return_value = ("opus", "claude")
-    orch.concrete_target_denial.return_value = None
+    from ductor_bot.model_policy import SelectedModelTarget
+
+    orch.resolve_policy_execution_target = AsyncMock(
+        return_value=SelectedModelTarget(active.model, active.provider)
+        if active
+        else SelectedModelTarget("opus", "claude")
+    )
+    orch.resolve_silent_session = AsyncMock(return_value=active)
     return orch
 
 
@@ -105,17 +111,16 @@ async def test_injection_saved_pin_missing_then_unverified_preserves_history(orc
     )
     session.session_id = "manual-history"
     await orch._sessions._save({key.storage_key: session})
-    execute = AsyncMock(return_value=AgentResponse(result="ok", session_id="manual-history"))
+    execute = AsyncMock(return_value=AgentResponse(result="ok", session_id="replacement-history"))
     object.__setattr__(orch._cli_service, "execute", execute)
-    unavailable = await _inject_prompt(orch, "hi", chat_id=999, process_label="task_result:x")
-    assert "gpt-manual" in unavailable
-    execute.assert_not_called()
-    assert (await orch._sessions.get_active(key)).session_id == "manual-history"
+    assert await _inject_prompt(orch, "hi", chat_id=999, process_label="task_result:x") == "ok"
+    assert execute.call_args.args[0].resume_session is None
+    assert (await orch._sessions.get_active(key)).previous_binding["session_id"] == "manual-history"
     orch._providers._codex_cache_fn = lambda: None
     await _inject_prompt(orch, "hi", chat_id=999, process_label="task_result:x")
     request = execute.call_args[0][0]
     assert (request.provider_override, request.model_override, request.resume_session) == (
         "codex",
-        "gpt-manual",
-        "manual-history",
+        "gpt-new",
+        "replacement-history",
     )

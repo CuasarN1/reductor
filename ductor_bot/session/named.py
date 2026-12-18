@@ -6,11 +6,12 @@ import asyncio
 import logging
 import secrets
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from ductor_bot.infra.json_store import atomic_json_save, load_json
+from ductor_bot.model_policy import SelectedModelTarget
 
 logger = logging.getLogger(__name__)
 
@@ -147,6 +148,8 @@ class NamedSession:
     user_id: int | None = None
     context_window: int | None = None
     context_signature: str = ""
+    preferred_model: str = ""
+    previous_session_id: str = ""
 
 
 def _session_from_dict(data: dict[str, Any]) -> NamedSession:
@@ -167,6 +170,8 @@ def _session_from_dict(data: dict[str, Any]) -> NamedSession:
         user_id=(int(data["user_id"]) if data.get("user_id") is not None else None),
         context_window=data.get("context_window"),
         context_signature=str(data.get("context_signature", "")),
+        preferred_model=str(data.get("preferred_model", "")),
+        previous_session_id=str(data.get("previous_session_id", "")),
     )
 
 
@@ -197,23 +202,7 @@ class NamedSessionRegistry:
                 continue
             # Downgrade stale "running" to "idle" after restart
             if ns.status == "running":
-                self._recovered_running[(ns.chat_id, ns.name)] = NamedSession(
-                    name=ns.name,
-                    chat_id=ns.chat_id,
-                    provider=ns.provider,
-                    model=ns.model,
-                    session_id=ns.session_id,
-                    prompt_preview=ns.prompt_preview,
-                    status="idle",
-                    created_at=ns.created_at,
-                    message_count=ns.message_count,
-                    last_prompt=ns.last_prompt,
-                    transport=ns.transport,
-                    reasoning_effort=ns.reasoning_effort,
-                    user_id=ns.user_id,
-                    context_window=ns.context_window,
-                    context_signature=ns.context_signature,
-                )
+                self._recovered_running[(ns.chat_id, ns.name)] = replace(ns, status="idle")
                 ns.status = "idle"
             self._sessions[(ns.chat_id, ns.name)] = ns
         logger.info("Loaded %d named sessions from %s", len(self._sessions), self._path)
@@ -232,6 +221,7 @@ class NamedSessionRegistry:
         *,
         transport: str = "tg",
         reasoning_effort: str = "",
+        preferred_model: str = "",
         user_id: int | None = None,
     ) -> NamedSession:
         """Create a new named session. Raises ValueError if limit exceeded."""
@@ -252,6 +242,7 @@ class NamedSessionRegistry:
             created_at=time.time(),
             transport=transport,
             reasoning_effort=reasoning_effort,
+            preferred_model=preferred_model,
             user_id=user_id,
         )
         self._sessions[(chat_id, name)] = session
@@ -263,6 +254,57 @@ class NamedSessionRegistry:
             provider,
         )
         return session
+
+    def bind_execution(
+        self,
+        session: NamedSession,
+        target: SelectedModelTarget,
+        window: int | None,
+        signature: str,
+        prompt: str,
+    ) -> NamedSession:
+        """Commit a complete binding before launch. Never reuse a displaced ID."""
+        key = (session.chat_id, session.name)
+        if self._sessions.get(key) is not session or session.status == "ended":
+            raise ValueError("Named session changed during routing")
+        changed = (
+            (session.provider, session.model) != (target.provider, target.model)
+            or session.context_window != window
+            or (
+                bool(signature)
+                and not signature.endswith(":unknown")
+                and session.context_signature != signature
+            )
+        )
+        bound = replace(
+            session,
+            provider=target.provider,
+            model=target.model,
+            preferred_model=target.preferred_model,
+            reasoning_effort=target.reasoning_effort or "",
+            context_window=window,
+            context_signature=(
+                signature if changed or not session.context_signature else session.context_signature
+            ),
+            session_id="" if changed else session.session_id,
+            previous_session_id=(
+                session.session_id
+                if changed and session.session_id
+                else session.previous_session_id
+            ),
+            status="running",
+            last_prompt=prompt[:4000],
+        )
+        updated = {**self._sessions, key: bound}
+        data = {"sessions": [asdict(ns) for ns in updated.values() if ns.status != "ended"]}
+        try:
+            atomic_json_save(self._path, data, durable=True)
+        except OSError:
+            if load_json(self._path) == data:
+                self._sessions = updated
+            raise
+        self._sessions = updated
+        return bound
 
     def set_context_window(
         self, chat_id: int, name: str, window: int | None, signature: str = ""

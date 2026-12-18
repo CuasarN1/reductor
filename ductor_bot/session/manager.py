@@ -103,6 +103,9 @@ class SessionData:
     provider: str
     model: str
     model_origin: str
+    preferred_model: str
+    previous_binding: dict[str, str]
+    provider_models: dict[str, str]
     created_at: str
     last_active: str
     provider_sessions: dict[str, ProviderSessionData] = field(default_factory=dict)
@@ -137,6 +140,14 @@ class SessionData:
         self.topic_name = topic_name
         self.provider = provider
         self.model = model
+        self.preferred_model = _as_str(raw.pop("preferred_model", ""), default="")
+        self.previous_binding = {
+            k: str(v) for k, v in (_as_mapping(raw.pop("previous_binding", None)) or {}).items()
+        }
+        self.provider_models = {
+            k: str(v) for k, v in (_as_mapping(raw.pop("provider_models", None)) or {}).items()
+        }
+        self.provider_models[provider] = model
         self.model_origin = (
             model_origin
             if model_origin
@@ -228,6 +239,26 @@ class SessionData:
             self.provider_sessions[self.provider] = current
         return current
 
+    def bind_model(self, provider: str, model: str, preferred_model: str) -> bool:
+        """Invalidate incompatible CLI identity in the same write as the binding."""
+        if (self.provider, self.model, self.preferred_model) == (provider, model, preferred_model):
+            return False
+        previous = self.provider_models.get(provider)
+        if previous != model:
+            bucket = self.provider_sessions.get(provider)
+            if bucket and bucket.session_id:
+                self.previous_binding = {
+                    "provider": provider,
+                    "model": previous or "",
+                    "session_id": bucket.session_id,
+                }
+            self.clear_provider_session(provider)
+            self.applied_context.pop(provider, None)
+            self.applied_context_effective.pop(provider, None)
+        self.provider_models[provider] = model
+        self.provider, self.model, self.preferred_model = provider, model, preferred_model
+        return True
+
     def clear_all_sessions(self) -> None:
         """Drop all provider-local sessions and metrics."""
         self.provider_sessions.clear()
@@ -313,80 +344,76 @@ class SessionManager:
         session.topic_name = self._topic_name_resolver(session.chat_id, session.topic_id)
         return True
 
-    async def resolve_session(  # noqa: C901
+    async def resolve_session(  # noqa: PLR0913
         self,
         key: SessionKey,
         *,
         provider: str | None = None,
         model: str | None = None,
         preserve_existing_target: bool = False,
+        preferred_model: str = "",
         model_origin: str | None = None,
     ) -> tuple[SessionData, bool]:
         """Returns (session, is_new). Reuses if fresh, creates if stale."""
-        sessions = await self._load()
-        skey = key.storage_key
-        existing = sessions.get(skey)
+        async with self._lock:
+            sessions = await self._load()
+            skey = key.storage_key
+            existing = sessions.get(skey)
 
-        prov = provider or self._config.provider
-        model_name = model or self._config.model
+            prov = provider or self._config.provider
+            model_name = model or self._config.model
 
-        if existing and self._is_fresh(existing):
-            if (
-                preserve_existing_target
-                and bool(existing.provider.strip())
-                and bool(existing.model.strip())
-            ):
+            if existing and self._is_fresh(existing):
+                if (
+                    (preserve_existing_target or (model is None and provider is None))
+                    and bool(existing.provider.strip())
+                    and bool(existing.model.strip())
+                ):
+                    if self._apply_topic_name(existing):
+                        await self._save(sessions)
+                    return existing, not bool(existing.session_id)
+                changed = existing.bind_model(prov, model_name, preferred_model)
+                if model_origin is not None and existing.model_origin != model_origin:
+                    existing.model_origin = model_origin
+                    changed = True
                 if self._apply_topic_name(existing):
+                    changed = True
+                if changed:
                     await self._save(sessions)
                 return existing, not bool(existing.session_id)
-            changed = False
-            if existing.provider != prov:
-                logger.info("Provider switch %s -> %s", existing.provider, prov)
-                existing.provider = prov
-                changed = True
-            if existing.model != model_name:
-                existing.model = model_name
-                changed = True
-            if model_origin is not None and existing.model_origin != model_origin:
-                existing.model_origin = model_origin
-                changed = True
-            if self._apply_topic_name(existing):
-                changed = True
-            if changed:
-                await self._save(sessions)
-            return existing, not bool(existing.session_id)
 
-        topic_name: str | None = None
-        if key.topic_id is not None and self._topic_name_resolver is not None:
-            topic_name = self._topic_name_resolver(key.chat_id, key.topic_id)
+            topic_name: str | None = None
+            if key.topic_id is not None and self._topic_name_resolver is not None:
+                topic_name = self._topic_name_resolver(key.chat_id, key.topic_id)
 
-        # Lifecycle expiry clears provider history, not the user's model choice.
-        # Reuse a pin only when the selected target is exactly the same.
-        origin = model_origin or _configured_origin(self._config)
-        if (
-            model_origin is None
-            and existing is not None
-            and existing.provider == prov
-            and existing.model == model_name
-        ):
-            origin = existing.model_origin
-        new = SessionData(
-            chat_id=key.chat_id,
-            transport=key.transport,
-            topic_id=key.topic_id,
-            topic_name=topic_name,
-            provider=prov,
-            model=model_name,
-            model_origin=origin,
-            provider_sessions={},
-            context_choices=existing.context_choices if existing else {},
-            applied_context=existing.applied_context if existing else {},
-            applied_context_effective=existing.applied_context_effective if existing else {},
-        )
-        sessions[skey] = new
-        await self._save(sessions)
-        logger.info("Session created provider=%s model=%s", prov, model_name)
-        return new, True
+            # Lifecycle expiry clears provider history, not the user's model choice.
+            # Reuse a pin only when the selected target is exactly the same.
+            origin = model_origin or _configured_origin(self._config)
+            if (
+                model_origin is None
+                and existing is not None
+                and existing.provider == prov
+                and existing.model == model_name
+            ):
+                origin = existing.model_origin
+            new = SessionData(
+                chat_id=key.chat_id,
+                transport=key.transport,
+                topic_id=key.topic_id,
+                topic_name=topic_name,
+                provider=prov,
+                model=model_name,
+                preferred_model=preferred_model,
+                model_origin=origin,
+                provider_sessions={},
+                context_choices=existing.context_choices if existing else {},
+                applied_context=existing.applied_context if existing else {},
+                applied_context_effective=existing.applied_context_effective if existing else {},
+            )
+            sessions[skey] = new
+            await self._save(sessions)
+            logger.info("Session created provider=%s model=%s", prov, model_name)
+            return new, True
 
     async def set_context_choice(self, key: SessionKey, choice: str) -> None:
         """Persist a per-topic and per-user choice without touching turn activity."""
@@ -467,29 +494,30 @@ class SessionManager:
         model: str | None = None,
     ) -> SessionData:
         """Force-create a new session (empty ID, filled by CLI on first call)."""
-        sessions = await self._load()
-        prov = provider or self._config.provider
-        model_name = model or self._config.model
-        existing = sessions.get(key.storage_key)
-        origin = _configured_origin(self._config)
-        if existing and existing.provider == prov and existing.model == model_name:
-            origin = existing.model_origin
-        new = SessionData(
-            chat_id=key.chat_id,
-            transport=key.transport,
-            topic_id=key.topic_id,
-            provider=prov,
-            model=model_name,
-            model_origin=origin,
-            provider_sessions={},
-            context_choices=sessions[key.storage_key].context_choices
-            if key.storage_key in sessions
-            else {},
-        )
-        sessions[key.storage_key] = new
-        await self._save(sessions)
-        logger.info("Session reset")
-        return new
+        async with self._lock:
+            sessions = await self._load()
+            prov = provider or self._config.provider
+            model_name = model or self._config.model
+            existing = sessions.get(key.storage_key)
+            origin = _configured_origin(self._config)
+            if existing and existing.provider == prov and existing.model == model_name:
+                origin = existing.model_origin
+            new = SessionData(
+                chat_id=key.chat_id,
+                transport=key.transport,
+                topic_id=key.topic_id,
+                provider=prov,
+                model=model_name,
+                model_origin=origin,
+                provider_sessions={},
+                context_choices=sessions[key.storage_key].context_choices
+                if key.storage_key in sessions
+                else {},
+            )
+            sessions[key.storage_key] = new
+            await self._save(sessions)
+            logger.info("Session reset")
+            return new
 
     async def reset_provider_session(
         self,
@@ -499,30 +527,31 @@ class SessionManager:
         model_origin: str | None = None,
     ) -> SessionData:
         """Reset only one provider-local session and keep all others intact."""
-        sessions = await self._load()
-        skey = key.storage_key
-        current = sessions.get(skey)
-        if current is None:
-            current = SessionData(
-                chat_id=key.chat_id,
-                transport=key.transport,
-                topic_id=key.topic_id,
-                provider=provider,
-                model=model,
-                model_origin=model_origin or _configured_origin(self._config),
-                provider_sessions={},
-            )
-        else:
-            current.clear_provider_session(provider)
-            current.provider = provider
-            current.model = model
-            if model_origin is not None:
-                current.model_origin = model_origin
-            current.last_active = datetime.now(UTC).isoformat()
-        sessions[skey] = current
-        await self._save(sessions)
-        logger.info("Provider session reset provider=%s model=%s", provider, model)
-        return current
+        async with self._lock:
+            sessions = await self._load()
+            skey = key.storage_key
+            current = sessions.get(skey)
+            if current is None:
+                current = SessionData(
+                    chat_id=key.chat_id,
+                    transport=key.transport,
+                    topic_id=key.topic_id,
+                    provider=provider,
+                    model=model,
+                    model_origin=model_origin or _configured_origin(self._config),
+                    provider_sessions={},
+                )
+            else:
+                current.clear_provider_session(provider)
+                preference = current.preferred_model if model_origin is None else ""
+                current.bind_model(provider, model, preference)
+                if model_origin is not None:
+                    current.model_origin = model_origin
+                current.last_active = datetime.now(UTC).isoformat()
+            sessions[skey] = current
+            await self._save(sessions)
+            logger.info("Provider session reset provider=%s model=%s", provider, model)
+            return current
 
     async def update_session(
         self,
@@ -544,6 +573,8 @@ class SessionManager:
             else:
                 # Apply mutable identity fields from caller, but keep counters
                 # from the latest persisted record to avoid stale overwrites.
+                if (current.provider, current.model) != (session.provider, session.model):
+                    return  # A late response cannot resurrect an invalidated CLI identity.
                 self._merge_provider_sessions(current, session)
                 current.provider = session.provider
                 current.model = session.model
@@ -575,6 +606,8 @@ class SessionManager:
             if current is None:
                 current = session
             else:
+                if (current.provider, current.model) != (session.provider, session.model):
+                    return  # A late response cannot resurrect an invalidated CLI identity.
                 self._merge_provider_sessions(current, session)
                 current.provider = session.provider
                 current.model = session.model
@@ -640,13 +673,11 @@ class SessionManager:
             if current is None:
                 return
 
-            changed = False
-            if provider is not None and current.provider != provider:
-                current.provider = provider
-                changed = True
-            if model is not None and current.model != model:
-                current.model = model
-                changed = True
+            changed = current.bind_model(
+                provider or current.provider,
+                model or current.model,
+                current.preferred_model if model_origin is None else "",
+            )
             if model_origin is not None and current.model_origin != model_origin:
                 current.model_origin = model_origin
                 changed = True
@@ -754,6 +785,9 @@ class SessionManager:
                 # so SessionData picks it up (legacy entries lack it).
                 if "transport" not in v:
                     v["transport"] = parsed.transport
+                if v.get("provider") == "codex" and not v.get("model"):
+                    # An unattributed legacy Codex ID cannot be resumed as "opus".
+                    v["model"] = AUTO_MODEL_SELECTOR
                 sd = SessionData(**v)
                 # Re-key under the canonical prefixed storage key
                 result[parsed.storage_key] = sd
@@ -765,6 +799,6 @@ class SessionManager:
         """Atomically write sessions to JSON file."""
 
         def _write() -> None:
-            atomic_json_save(self._path, {k: asdict(v) for k, v in sessions.items()})
+            atomic_json_save(self._path, {k: asdict(v) for k, v in sessions.items()}, durable=True)
 
         await asyncio.to_thread(_write)

@@ -485,7 +485,9 @@ async def test_switch_model_provider_change(orch: Orchestrator) -> None:
     mock_reset.assert_not_called()
 
 
-async def test_switch_model_shows_resume_hint_same_provider(orch: Orchestrator) -> None:
+async def test_switch_model_omits_incompatible_resume_hint_same_provider(
+    orch: Orchestrator,
+) -> None:
     session, _ = await orch._sessions.resolve_session(
         SessionKey(chat_id=1), provider="claude", model="opus"
     )
@@ -495,13 +497,15 @@ async def test_switch_model_shows_resume_hint_same_provider(orch: Orchestrator) 
     object.__setattr__(orch._process_registry, "kill_by_chat_topic", AsyncMock(return_value=0))
     result = await switch_model(orch, SessionKey(chat_id=1), "sonnet")
 
-    assert "Resuming session `claude-abc123`." in result
-    assert "You have already sent 1 message in this provider session." in result
-    assert "Current model: `sonnet`." in result
-    assert "Use /new to start a fresh session." in result
+    assert "Resuming session" not in result
+    assert (await orch._sessions.get_active(SessionKey(chat_id=1))).previous_binding[
+        "session_id"
+    ] == "claude-abc123"
 
 
-async def test_switch_model_shows_resume_hint_provider_change(orch: Orchestrator) -> None:
+async def test_switch_model_omits_incompatible_resume_hint_provider_change(
+    orch: Orchestrator,
+) -> None:
     session, _ = await orch._sessions.resolve_session(
         SessionKey(chat_id=1), provider="codex", model="gpt-5.2-codex"
     )
@@ -511,10 +515,10 @@ async def test_switch_model_shows_resume_hint_provider_change(orch: Orchestrator
     object.__setattr__(orch._process_registry, "kill_by_chat_topic", AsyncMock(return_value=0))
     result = await switch_model(orch, SessionKey(chat_id=1), "o3")
 
-    assert "Resuming session `codex-xyz789`." in result
-    assert "You have already sent 1 message in this provider session." in result
-    assert "Current model: `o3`." in result
-    assert "Use /new to start a fresh session." in result
+    assert "Resuming session" not in result
+    assert (await orch._sessions.get_active(SessionKey(chat_id=1))).previous_binding[
+        "session_id"
+    ] == "codex-xyz789"
 
 
 async def test_switch_reasoning_only(orch: Orchestrator) -> None:

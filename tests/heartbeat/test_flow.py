@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
-
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock
@@ -77,7 +75,9 @@ async def test_manual_pin_heartbeat_never_retargets_or_mutates_on_skip(
     orch._config.provider = "codex"
     orch._config.model = "provider-default"
     orch._providers._available_providers = frozenset({"codex"})
-    cache = CodexModelCache(datetime.now(UTC).isoformat(), [item("gpt-manual"), item("gpt-new", True)])
+    cache = CodexModelCache(
+        datetime.now(UTC).isoformat(), [item("gpt-manual"), item("gpt-new", True)]
+    )
     orch._providers._codex_cache_fn = lambda: cache
     key = SessionKey.telegram(1, 7, 1)
     session, _ = await orch._sessions.resolve_session(
@@ -107,7 +107,7 @@ async def test_manual_pin_heartbeat_never_retargets_or_mutates_on_skip(
         execute.assert_not_called()
 
 
-async def test_heartbeat_skips_missing_pin_without_erasing_history(orch: Orchestrator) -> None:
+async def test_heartbeat_fails_over_statelessly_without_erasing_history(orch: Orchestrator) -> None:
     from ductor_bot.cli.codex_cache import CodexModelCache
     from ductor_bot.cli.codex_discovery import CodexModelInfo
 
@@ -126,7 +126,8 @@ async def test_heartbeat_skips_missing_pin_without_erasing_history(orch: Orchest
     execute = AsyncMock(return_value=_mock_response(result="HEARTBEAT_OK"))
     object.__setattr__(orch._cli_service, "execute", execute)
     assert await heartbeat_flow(orch, key) is None
-    execute.assert_not_called()
+    assert execute.call_args.args[0].model_override == "gpt-new"
+    assert execute.call_args.args[0].resume_session is None
     saved = await orch._sessions.get_active(key)
     assert saved is not None
     assert (saved.provider, saved.model, saved.model_origin, saved.session_id) == (
@@ -137,12 +138,13 @@ async def test_heartbeat_skips_missing_pin_without_erasing_history(orch: Orchest
     )
     orch._providers._codex_cache_fn = lambda: None
     assert await heartbeat_flow(orch, key) is None
-    assert execute.call_count == 1
+    assert execute.call_count == 2
     orch._providers._codex_cache_fn = lambda: CodexModelCache(
-        datetime.now(UTC).isoformat(), [CodexModelInfo("gpt-manual", "manual", "", ("low",), "low", False), new]
+        datetime.now(UTC).isoformat(),
+        [CodexModelInfo("gpt-manual", "manual", "", ("low",), "low", False), new],
     )
     assert await heartbeat_flow(orch, key) is None
-    assert execute.call_count == 2
+    assert execute.call_count == 3
     assert execute.call_args[0][0].model_override == "gpt-manual"
     from ductor_bot.config import ModelPolicyConfig, ModelPolicyRule
 
@@ -151,7 +153,7 @@ async def test_heartbeat_skips_missing_pin_without_erasing_history(orch: Orchest
     )
     orch._config.allowed_user_ids = [999]
     assert await heartbeat_flow(orch, key) is None
-    assert execute.call_count == 2
+    assert execute.call_count == 3
 
 
 @pytest.mark.parametrize("new_id", [None, "heartbeat-new-id"])
@@ -166,7 +168,9 @@ async def test_manual_pin_heartbeat_alert_updates_only_its_history(
     orch._providers._available_providers = frozenset({"codex"})
     manual = CodexModelInfo("gpt-manual", "manual", "", ("low",), "low", False)
     new = CodexModelInfo("gpt-new", "new", "", ("low",), "low", True)
-    orch._providers._codex_cache_fn = lambda: CodexModelCache(datetime.now(UTC).isoformat(), [manual, new])
+    orch._providers._codex_cache_fn = lambda: CodexModelCache(
+        datetime.now(UTC).isoformat(), [manual, new]
+    )
     key = SessionKey.telegram(1, 7, 1)
     session, _ = await orch._sessions.resolve_session(
         key, provider="codex", model="gpt-manual", model_origin="manual"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -70,6 +71,8 @@ class TaskOverrides:
     model: str | None = None
     reasoning_effort: str | None = None
     cli_parameters: list[str] = field(default_factory=list)
+    # Runtime-only preflight, invoked after dependency waits.
+    bind: Callable[[], TaskExecutionConfig] | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)

@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
-
 import asyncio
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -80,7 +79,7 @@ async def test_memory_flusher_fires_silent_turn_after_boundary(tmp_path: Path) -
     assert (request.provider_override, request.model_override) == ("claude", "opus")
 
 
-async def test_silent_flush_and_compaction_keep_manual_target_and_skip_missing_pin(
+async def test_missing_pin_defers_history_flush_and_allows_scoped_file_compaction(
     tmp_path: Path, orch: object
 ) -> None:
     from ductor_bot.cli.codex_cache import CodexModelCache
@@ -93,7 +92,9 @@ async def test_silent_flush_and_compaction_keep_manual_target_and_skip_missing_p
     orch._providers._available_providers = frozenset({"codex"})
     manual = CodexModelInfo("gpt-manual", "manual", "", ("low",), "low", False)
     new = CodexModelInfo("gpt-new", "new", "", ("low",), "low", True)
-    orch._providers._codex_cache_fn = lambda: CodexModelCache(datetime.now(UTC).isoformat(), [manual, new])
+    orch._providers._codex_cache_fn = lambda: CodexModelCache(
+        datetime.now(UTC).isoformat(), [manual, new]
+    )
     key = SessionKey.telegram(101, 7, 101)
     session, _ = await orch._sessions.resolve_session(
         key, provider="codex", model="gpt-manual", model_origin="manual"
@@ -121,7 +122,9 @@ async def test_silent_flush_and_compaction_keep_manual_target_and_skip_missing_p
     orch._providers._codex_cache_fn = lambda: CodexModelCache(datetime.now(UTC).isoformat(), [new])
     await flusher.flush(key, session)
     await flusher.compact(key, session)
-    assert cli.execute.await_count == 2
+    assert cli.execute.await_count == 3
+    assert cli.execute.await_args.args[0].model_override == "gpt-new"
+    assert cli.execute.await_args.args[0].resume_session is None
     saved = await orch._sessions.get_active(key)
     assert saved is not None
     assert (saved.model, saved.model_origin, saved.session_id) == (
@@ -131,12 +134,12 @@ async def test_silent_flush_and_compaction_keep_manual_target_and_skip_missing_p
     )
     orch._providers._codex_cache_fn = lambda: None
     await flusher.flush(key, session)
-    assert cli.execute.await_count == 3
+    assert cli.execute.await_count == 4
     current = await orch._sessions.get_active(key)
     assert current is not None
     await orch._sessions.sync_session_target(current, provider="codex", model="gpt-new")
     await flusher.flush(key, session)
-    assert cli.execute.await_count == 3
+    assert cli.execute.await_count == 4
 
 
 async def test_memory_flusher_uses_scoped_memory_path(tmp_path: Path) -> None:

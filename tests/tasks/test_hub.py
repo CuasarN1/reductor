@@ -58,7 +58,11 @@ def _wire_test_router(monkeypatch: pytest.MonkeyPatch) -> None:
         async def route(
             _submit: TaskSubmit, _saved: SelectedModelTarget | None
         ) -> SelectedModelTarget:
-            return SelectedModelTarget(provider="claude", model="opus")
+            return _saved or SelectedModelTarget(
+                provider=_submit.provider_override or "claude",
+                model=_submit.model_override or "opus",
+                reasoning_effort=_submit.thinking_override or None,
+            )
 
         self.set_route_handler("main", route)
         self.set_route_handler("sub1", route)
@@ -856,7 +860,7 @@ class TestResume:
         entry = registry.create(_submit(), "claude", "opus")
         registry.update_status(entry.task_id, "done")  # No session_id
 
-        with pytest.raises(ValueError, match="no resumable session"):
+        with pytest.raises(ValueError, match="TASKMEMORY"):
             hub.resume(entry.task_id, "follow up")
 
     def test_resume_fails_if_still_running(self, registry: TaskRegistry, tmp_path: Path) -> None:
@@ -903,6 +907,7 @@ class TestResume:
         hub = self._hub(registry, tmp_path)
         entry = registry.create(_submit(), "", "")
         registry.update_status(entry.task_id, "done", session_id="sess-1")
+        registry.taskmemory_path(entry.task_id).write_text("# Task\n## Progress\nReady for review")
         hub.resume(entry.task_id, "follow up")
         await asyncio.sleep(0.1)
         saved = registry.get(entry.task_id)

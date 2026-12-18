@@ -44,7 +44,7 @@ class TaskRegistry:
             try:
                 entry = TaskEntry.from_dict(raw)
             except (KeyError, TypeError):
-                logger.warning("Skipping corrupt task entry: %s", raw)
+                logger.warning("Skipping corrupt task entry")
                 continue
             if entry.status == "running":
                 entry.status = "failed"
@@ -109,6 +109,7 @@ class TaskRegistry:
         inherit_context: bool,
         session_id: str,
         status: str,
+        preferred_model: str = "",
     ) -> TaskEntry:
         """Durably commit one complete task execution identity in a single save."""
         current = self._entries.get(task_id)
@@ -140,6 +141,12 @@ class TaskRegistry:
             context_signature=context_signature,
             inherit_context=inherit_context,
             session_id=session_id,
+            preferred_model=preferred_model,
+            previous_session_id=(
+                current.session_id
+                if not session_id and current.session_id
+                else current.previous_session_id
+            ),
             status=status,
         )
         updated = {**self._entries, task_id: bound}
@@ -197,6 +204,7 @@ class TaskRegistry:
             context_window=submit.context_window,
             inherit_context=submit.inherit_context,
             context_signature=submit.context_signature,
+            preferred_model=submit.preferred_model,
         )
         self._entries[task_id] = entry
 

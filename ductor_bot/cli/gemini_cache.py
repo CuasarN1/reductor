@@ -35,7 +35,7 @@ class GeminiModelCache(BaseModelCache):
 
     @classmethod
     async def _discover(cls) -> tuple[str, ...]:
-        discovered = await asyncio.to_thread(discover_gemini_models)
+        discovered = await asyncio.to_thread(discover_gemini_models, require_complete=True)
         return tuple(sorted(discovered))
 
     @classmethod

@@ -1691,7 +1691,7 @@ class TelegramBot:
         key = SessionKey(chat_id=chat_id)
         lock = self._lock_pool.get(key.lock_key)
         async with lock:
-            result = await self._orch.handle_message(key, prompt)
+            result = await self._orch.handle_message(key, prompt, allow_recovery=False)
 
         # Deliver result — lock already released, skip bus lock
         from ductor_bot.bus.adapters import from_webhook_wake

@@ -64,6 +64,8 @@ class BaseTaskObserver:
         task_overrides: TaskOverrides,
     ) -> TaskExecutionConfig:
         """Build a CLI execution config from current settings and overrides."""
+        if task_overrides.bind is not None:
+            return task_overrides.bind()
         return resolve_cli_config(
             self._config,
             self._codex_cache,
@@ -87,5 +89,4 @@ class BaseTaskObserver:
                 self._config.cli_timeout,
             )
         if result.execution.stderr:
-            stderr_preview = result.execution.stderr.decode(errors="replace")[:500]
-            logger.debug("%s stderr (%s): %s", label, job_id, stderr_preview)
+            logger.debug("%s stderr (%s) bytes=%d", label, job_id, len(result.execution.stderr))

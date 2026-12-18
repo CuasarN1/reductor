@@ -44,6 +44,7 @@ class TaskSubmit:
     context_window: int | None = None
     inherit_context: bool = False
     context_signature: str = ""
+    preferred_model: str = ""
 
 
 @dataclass(slots=True)
@@ -78,6 +79,8 @@ class TaskEntry:
     context_window: int | None = None
     inherit_context: bool = False
     context_signature: str = ""
+    preferred_model: str = ""
+    previous_session_id: str = ""
 
     def to_dict(self) -> dict[str, object]:
         d: dict[str, object] = {
@@ -112,6 +115,8 @@ class TaskEntry:
             "context_window": self.context_window,
             "inherit_context": self.inherit_context,
             "context_signature": self.context_signature,
+            "preferred_model": self.preferred_model,
+            "previous_session_id": self.previous_session_id,
         }
         if self.thread_id is not None:
             d["thread_id"] = self.thread_id
@@ -153,6 +158,8 @@ class TaskEntry:
             context_window=d.get("context_window"),
             inherit_context=bool(d.get("inherit_context", False)),
             context_signature=str(d.get("context_signature", "")),
+            preferred_model=str(d.get("preferred_model", "")),
+            previous_session_id=str(d.get("previous_session_id", "")),
         )
 
 
@@ -163,6 +170,7 @@ class TaskInFlight:
     entry: TaskEntry
     asyncio_task: asyncio.Task[None] | None = field(default=None, repr=False)
     has_pending_question: bool = False
+    routed: bool = False
 
 
 @dataclass(slots=True)

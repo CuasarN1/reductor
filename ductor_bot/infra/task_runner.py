@@ -120,7 +120,19 @@ async def execute_in_task_folder(  # noqa: PLR0913
                 execution=None,
             )
 
-        exec_config = observer.resolve_execution_config(overrides)
+        from ductor_bot.errors import DuctorError
+        from ductor_bot.i18n import t
+
+        try:
+            exec_config = observer.resolve_execution_config(overrides)
+        except ValueError as exc:
+            return TaskResult("error:model_policy", str(exc), None)
+        except DuctorError:
+            return TaskResult(
+                "error:model_unavailable",
+                t("model.pinned_unavailable", model=overrides.model or overrides.provider or ""),
+                None,
+            )
         enriched = enrich_instruction(instruction, task_folder)
 
         logger.debug(

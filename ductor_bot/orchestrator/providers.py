@@ -200,6 +200,18 @@ class ProviderManager:
         codex = self._codex_cache_fn() if self._codex_cache_fn else None
         return bool(codex and codex.validate_model(candidate))
 
+    @property
+    def codex_cache(self) -> CodexModelCache | None:
+        return self._codex_cache_fn() if self._codex_cache_fn else None
+
+    def inventory_denial(self, provider: str, model: str) -> str | None:
+        """Final check after asynchronous preparation, before any CLI starts."""
+        from ductor_bot.i18n import t
+
+        if self.has_verified_inventory(provider) and not self.is_available_model(provider, model):
+            return t("model.pinned_unavailable", model=model)
+        return None
+
     def has_verified_inventory(self, provider: str) -> bool:
         """Whether model absence is meaningful for this provider right now."""
         if provider not in self._available_providers:
@@ -220,11 +232,18 @@ class ProviderManager:
         if len(self._reported) >= 256:
             self._reported.pop(next(iter(self._reported)))
         self._reported[key] = new
-        logger.warning("Model replacement role=%s provider=%s previous=%s selected=%s",
-                       role, provider, old, new)
+        logger.warning(
+            "Model replacement role=%s provider=%s previous=%s selected=%s",
+            role,
+            provider,
+            old,
+            new,
+        )
 
     def resolve_preference(
-        self, target: SelectedModelTarget, user_id: int | None,
+        self,
+        target: SelectedModelTarget,
+        user_id: int | None,
     ) -> SelectedModelTarget:
         """Resolve an execution preference without changing its authorization or provider.
 
@@ -233,7 +252,9 @@ class ProviderManager:
         """
         from ductor_bot.i18n import t
         from ductor_bot.model_policy import (
-            SelectedModelTarget, filter_allowed_reasoning_efforts, is_model_allowed,
+            SelectedModelTarget,
+            filter_allowed_reasoning_efforts,
+            is_model_allowed,
             model_denied_text,
         )
         from ductor_bot.session.manager import PinnedModelUnavailableError
@@ -244,8 +265,11 @@ class ProviderManager:
             raise ValueError(model_denied_text(preferred))
         if not self.has_verified_inventory(provider):
             return target
-        available = {item.model: item for item in self.available_models()
-                     if item.provider == provider and self.models.provider_for(item.model) == provider}
+        available = {
+            item.model: item
+            for item in self.available_models()
+            if item.provider == provider and self.models.provider_for(item.model) == provider
+        }
         if preferred in available:
             self._reported.pop(("execution", provider, preferred), None)
             ordered = [preferred]
@@ -266,7 +290,9 @@ class ProviderManager:
                 effort = desired if desired in allowed else allowed[0]
             if model != preferred:
                 self._report_replacement("execution", provider, preferred, model)
-            return SelectedModelTarget(model, provider, effort, preferred if model != preferred else "")
+            return SelectedModelTarget(
+                model, provider, effort, preferred if model != preferred else ""
+            )
         raise PinnedModelUnavailableError(t("model.pinned_unavailable", model=preferred))
 
     def preferred_models(self, provider: str) -> list[str]:
@@ -330,7 +356,7 @@ class ProviderManager:
             result.extend(AvailableModel(provider, model) for model in models)
         return tuple(result)
 
-    def default_model_for_provider(self, provider: str) -> str:  # noqa: PLR0911
+    def default_model_for_provider(self, provider: str) -> str:
         """Return the default model ID for a provider, or empty string if unknown."""
         if provider == "claude":
             return (
@@ -347,7 +373,7 @@ class ProviderManager:
             return "antigravity-default"
         return ""
 
-    def resolve_router_target(
+    def resolve_router_target(  # noqa: C901
         self, provider: str, candidates: list[str], legacy_pin: str, effort: str
     ) -> SelectedModelTarget | None:
         """Resolve a stateless infrastructure router from the current inventory."""
@@ -364,8 +390,12 @@ class ProviderManager:
         preferred = [*candidates]
         if legacy_pin != AUTO_MODEL_SELECTOR:
             preferred.append(legacy_pin)
-        if (legacy_pin != AUTO_MODEL_SELECTOR and legacy_pin not in by_id
-            and not self.has_verified_inventory(provider) and not candidates):
+        if (
+            legacy_pin != AUTO_MODEL_SELECTOR
+            and legacy_pin not in by_id
+            and not self.has_verified_inventory(provider)
+            and not candidates
+        ):
             return None
         preferred.extend(self.preferred_models(provider))
         preferred.extend(sorted(by_id))

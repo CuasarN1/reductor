@@ -35,11 +35,10 @@ from ductor_bot.model_policy import (
     is_model_allowed,
     is_model_policy_admin,
     is_reasoning_effort_allowed,
-    reasoning_denied_text,
     model_denied_text,
     model_policy_admin_user_ids,
     model_switch_denied_text,
-    no_models_available_text,
+    reasoning_denied_text,
     request_policy_denial,
     subject_id_for_key,
 )
@@ -82,7 +81,7 @@ from ductor_bot.orchestrator.hooks import (
     MessageHookRegistry,
     build_memory_reflection_hook,
 )
-from ductor_bot.orchestrator.memory_flush import MemoryFlusher
+from ductor_bot.orchestrator.memory_flush import MemoryFlusher, SilentTarget
 from ductor_bot.orchestrator.observers import ObserverManager
 from ductor_bot.orchestrator.privacy import (
     can_access_global_memory,
@@ -139,6 +138,7 @@ class _MessageDispatch:
     text: str
     cmd: str
     streaming: bool = False
+    allow_recovery: bool = True
     on_text_delta: _TextCallback | None = None
     on_tool_activity: _TextCallback | None = None
     on_system_status: _SystemStatusCallback | None = None
@@ -200,16 +200,19 @@ class Orchestrator:
             available_providers=frozenset(),
             process_registry=self._process_registry,
         )
+        self._cli_service.inventory_denial = self._providers.inventory_denial
         self._cron_manager = CronManager(jobs_path=paths.cron_jobs_path)
         self._webhook_manager = WebhookManager(hooks_path=paths.webhooks_path)
         self._observers = ObserverManager(config, paths)
         self._providers._codex_cache_fn = lambda: (
             self._observers.codex_cache_obs.get_cache()
-            if self._observers.codex_cache_obs else self._observers.codex_cache
+            if self._observers.codex_cache_obs
+            else self._observers.codex_cache
         )
         self._providers.gemini_cache_fn = lambda: (
             self._observers.gemini_cache_obs.get_cache()
-            if self._observers.gemini_cache_obs else None
+            if self._observers.gemini_cache_obs
+            else None
         )
 
         async def _heartbeat_handler(
@@ -315,26 +318,10 @@ class Orchestrator:
         self._task_hub = hub
         hub.start_maintenance()
 
-    def concrete_target_denial(self, key: SessionKey, provider: str, model: str) -> str | None:
-        """Validate a saved execution target without selecting another model."""
-        if not model or model == AUTO_MODEL_SELECTOR:
-            return no_models_available_text()
-        if self._providers.has_verified_inventory(
-            provider
-        ) and not self._providers.is_available_model(provider, model):
-            return t("model.pinned_unavailable", model=model)
-        return request_policy_denial(
-            self._config,
-            subject_id_for_key(key),
-            model,
-            provider=provider,
-            reasoning_effort=self._config.reasoning_effort,
-        )
-
     async def resolve_silent_session(
         self, key: SessionKey, snapshot: SessionData
-    ) -> SessionData | None:
-        """Return an unchanged, policy-approved active target for silent work."""
+    ) -> SilentTarget | None:
+        """Resolve auxiliary work without mutating the live conversation."""
         current = await self._sessions.get_active(key)
         if (
             current is None
@@ -345,16 +332,42 @@ class Orchestrator:
         ):
             logger.info("Silent turn skipped: session target changed chat=%s", key.chat_id)
             return None
-        denial = self.concrete_target_denial(key, current.provider, current.model)
-        if denial:
-            logger.warning(
-                "Silent turn skipped: target unavailable or denied provider=%s model=%s reason=%s",
-                current.provider,
-                current.model,
-                denial,
+        try:
+            target = self._providers.resolve_preference(
+                SelectedModelTarget(
+                    current.model, current.provider, preferred_model=current.preferred_model
+                ),
+                subject_id_for_key(key),
             )
+        except ValueError:
+            logger.warning("Auxiliary turn skipped: no permitted replacement")
             return None
-        return current
+        if request_policy_denial(
+            self._config,
+            subject_id_for_key(key),
+            target.model,
+            provider=target.provider,
+            reasoning_effort=target.reasoning_effort or self._config.reasoning_effort,
+        ):
+            return None
+        window = None
+        compatible = current.model == target.model
+        if target.provider == "codex" and compatible:
+            from ductor_bot.orchestrator.context_window import resolve_context_window
+
+            choice = current.applied_context.get("codex", "auto")
+            cache = self._providers.codex_cache
+            try:
+                window = resolve_context_window(
+                    choice, cache.get_model(target.model) if cache else None
+                )
+            except ValueError:
+                return None
+            previous = current.applied_context_effective.get("codex")
+            signature = self.context_signature("codex", target.model, window)
+            if previous and not signature.endswith(":unknown") and previous != signature:
+                compatible = False
+        return SilentTarget(target, current.session_id if compatible else None, window)
 
     async def topic_context_window(self, key: SessionKey, provider: str, model: str) -> int | None:
         """Resolve a validated topic choice for a new Codex request."""
@@ -370,9 +383,7 @@ class Orchestrator:
         )
         if choice == "auto":
             return None
-        cache = (
-            self._observers.codex_cache_obs.get_cache() if self._observers.codex_cache_obs else None
-        )
+        cache = self._providers.codex_cache
         model_info = cache.get_model(model) if cache else None
         try:
             return resolve_context_window(choice, model_info)
@@ -391,9 +402,7 @@ class Orchestrator:
         """Identity and effective size of a Codex context, including model default."""
         if provider != "codex":
             return ""
-        cache = (
-            self._observers.codex_cache_obs.get_cache() if self._observers.codex_cache_obs else None
-        )
+        cache = self._providers.codex_cache
         info = cache.get_model(model) if cache else None
         effective = window if window is not None else (info.context_window if info else None)
         return f"{model}:{effective if effective is not None else 'unknown'}"
@@ -440,7 +449,11 @@ class Orchestrator:
         overrides: TaskOverrides,
     ) -> TaskOverrides:
         """Route cron/webhook execution while preserving their CLI parameters."""
-        from ductor_bot.cli.param_resolver import TaskOverrides
+        from ductor_bot.cli.param_resolver import (
+            TaskExecutionConfig,
+            TaskOverrides,
+            resolve_cli_config,
+        )
 
         selected = await self.resolve_policy_execution_target(
             key,
@@ -450,7 +463,33 @@ class Orchestrator:
             reasoning_effort_override=overrides.reasoning_effort,
             selection_origin="infrastructure",
         )
+
+        def bind() -> TaskExecutionConfig:
+            # The dependency queue can outlive a cache refresh or policy reload.
+            user_id = subject_id_for_key(key)
+            current = self._providers.resolve_preference(selected, user_id)
+            denial = request_policy_denial(
+                self._config,
+                user_id,
+                current.model,
+                provider=current.provider,
+                reasoning_effort=current.reasoning_effort or self._config.reasoning_effort,
+            )
+            if denial:
+                raise ValueError(denial)
+            return resolve_cli_config(
+                self._config,
+                self._providers.codex_cache,
+                task_overrides=TaskOverrides(
+                    current.provider,
+                    current.model,
+                    current.reasoning_effort,
+                    overrides.cli_parameters,
+                ),
+            )
+
         return TaskOverrides(
+            bind=bind,
             provider=selected.provider,
             model=selected.model,
             reasoning_effort=selected.reasoning_effort,
@@ -533,7 +572,7 @@ class Orchestrator:
             return SelectedModelTarget(item.model, item.provider, effort)
         return None
 
-    async def select_execution_target(  # noqa: C901, PLR0911, PLR0912
+    async def select_execution_target(  # noqa: C901, PLR0912
         self,
         key: SessionKey,
         prompt: str,
@@ -554,8 +593,12 @@ class Orchestrator:
             )
         if pinned is not None:
             resolved = self._providers.resolve_preference(pinned, user_id)
-            if (session_target is None or resolved.model != pinned.model
-                or resolved.preferred_model or not self._providers.has_verified_inventory(pinned.provider)):
+            if (
+                session_target is None
+                or resolved.model != pinned.model
+                or resolved.preferred_model
+                or not self._providers.has_verified_inventory(pinned.provider)
+            ):
                 return resolved
             session_target = resolved
         fallback = session_target
@@ -684,16 +727,26 @@ class Orchestrator:
         if has_explicit_target:
             model = model_override or AUTO_MODEL_SELECTOR
             provider = provider_override or (
-                self._config.provider if model == AUTO_MODEL_SELECTOR else self.models.provider_for(model)
+                self._config.provider
+                if model == AUTO_MODEL_SELECTOR
+                else self.models.provider_for(model)
             )
             if model == AUTO_MODEL_SELECTOR:
                 model = self.default_model_for_provider(provider) or next(
-                    iter(sorted(i.model for i in self._providers.available_models() if i.provider == provider)), ""
+                    iter(
+                        sorted(
+                            i.model
+                            for i in self._providers.available_models()
+                            if i.provider == provider
+                        )
+                    ),
+                    "",
                 )
             if not model or self.models.provider_for(model) != provider:
                 raise ValueError(t("model.pinned_unavailable", model=model or provider))
             pinned = SelectedModelTarget(model, provider, reasoning_effort_override)
 
+        selected: SelectedModelTarget | None
         if pinned and (reasoning_effort_override or pinned.provider != "codex"):
             selected = self._providers.resolve_preference(pinned, user_id)
         else:
@@ -702,8 +755,13 @@ class Orchestrator:
             raise ValueError(t("model.pinned_unavailable", model=self._config.model))
         if selected.provider == "codex" and reasoning_effort_override:
             selected = self._providers.resolve_preference(
-                SelectedModelTarget(selected.model, selected.provider, reasoning_effort_override,
-                                    selected.preferred_model), user_id
+                SelectedModelTarget(
+                    selected.model,
+                    selected.provider,
+                    reasoning_effort_override,
+                    selected.preferred_model,
+                ),
+                user_id,
             )
 
         denial = request_policy_denial(
@@ -763,9 +821,13 @@ class Orchestrator:
         """Human-readable name for the active CLI provider."""
         return self._providers.active_provider_name
 
-    async def handle_message(self, key: SessionKey, text: str) -> OrchestratorResult:
+    async def handle_message(
+        self, key: SessionKey, text: str, *, allow_recovery: bool = True
+    ) -> OrchestratorResult:
         """Main entry point: route message to appropriate handler."""
-        dispatch = _MessageDispatch(key=key, text=text, cmd=text.strip().lower())
+        dispatch = _MessageDispatch(
+            key=key, text=text, cmd=text.strip().lower(), allow_recovery=allow_recovery
+        )
         return await self._handle_message_impl(dispatch)
 
     async def handle_message_streaming(  # noqa: PLR0913
@@ -902,6 +964,7 @@ class Orchestrator:
             dispatch.key,
             prompt_text,
             model_override=directives.model,
+            allow_recovery=dispatch.allow_recovery,
         )
 
     def _register_commands(self) -> None:
@@ -1054,6 +1117,28 @@ class Orchestrator:
                 return await heartbeat_flow(self, key, prompt=prompt, ack_token=ack_token)
         return await heartbeat_flow(self, key, prompt=prompt, ack_token=ack_token)
 
+    async def bind_named_followup(
+        self,
+        key: SessionKey,
+        ns: NamedSession,
+        text: str,
+    ) -> NamedSession:
+        if ns.transport != key.transport or (ns.user_id is not None and key.user_id != ns.user_id):
+            raise ValueError(t("session.not_found", name=ns.name))
+        selected = await self.resolve_policy_execution_target(
+            key,
+            text,
+            session_target=SelectedModelTarget(
+                ns.model,
+                ns.provider,
+                ns.reasoning_effort or None,
+                ns.preferred_model,
+            ),
+        )
+        window = await self.topic_context_window(key, selected.provider, selected.model)
+        signature = self.context_signature(selected.provider, selected.model, window)
+        return self._named_sessions.bind_execution(ns, selected, window, signature, text)
+
     async def submit_named_session(
         self,
         chat_id: int,
@@ -1061,8 +1146,6 @@ class Orchestrator:
         request: NamedSessionRequest,
     ) -> tuple[str, str]:
         """Submit a new named background session. Returns (task_id, session_name)."""
-        from ductor_bot.cli.param_resolver import resolve_cli_config
-
         if self._observers.background is None:
             msg = "Background observer not initialized"
             raise RuntimeError(msg)
@@ -1091,6 +1174,7 @@ class Orchestrator:
             selected.model,
             prompt,
             reasoning_effort=selected.reasoning_effort or "",
+            preferred_model=selected.preferred_model,
             user_id=request.user_id,
         )
         context_window = await self.topic_context_window(
@@ -1104,7 +1188,6 @@ class Orchestrator:
             context_window,
             self.context_signature(selected.provider, selected.model, context_window),
         )
-        exec_config = resolve_cli_config(self._config, self._observers.codex_cache)
         sub = BackgroundSubmit(
             chat_id=chat_id,
             prompt=prompt,
@@ -1119,7 +1202,7 @@ class Orchestrator:
             provider_override=selected.provider,
             model_override=selected.model,
         )
-        task_id = self._observers.background.submit(sub, exec_config)
+        task_id = self._observers.background.submit(sub, None)
         return task_id, ns.name
 
     async def submit_named_followup_bg(  # noqa: PLR0913
@@ -1132,8 +1215,6 @@ class Orchestrator:
         user_id: int | None = None,
     ) -> str:
         """Submit a background follow-up to an existing named session. Returns task_id."""
-        from ductor_bot.cli.param_resolver import resolve_cli_config
-
         if self._observers.background is None:
             msg = "Background observer not initialized"
             raise RuntimeError(msg)
@@ -1149,54 +1230,32 @@ class Orchestrator:
             msg = f"Session '{session_name}' is still processing"
             raise ValueError(msg)
         effective_user_id = user_id if user_id is not None else ns.user_id
-        selected = await self.resolve_policy_execution_target(
+        ns = await self.bind_named_followup(
             SessionKey(
                 chat_id=chat_id,
                 topic_id=thread_id,
                 user_id=effective_user_id,
                 transport=ns.transport,
             ),
+            ns,
             prompt,
-            selection_origin="infrastructure",
-            session_target=SelectedModelTarget(
-                model=ns.model,
-                provider=ns.provider,
-                reasoning_effort=ns.reasoning_effort or None,
-            ),
         )
-        self._named_sessions.update_reasoning_effort(
-            chat_id,
-            session_name,
-            selected.reasoning_effort or "",
-        )
-
-        context_window = await self.topic_context_window(
-            SessionKey.telegram(chat_id, thread_id, effective_user_id), ns.provider, ns.model
-        )
-        self._named_sessions.set_context_window(
-            chat_id,
-            session_name,
-            context_window,
-            self.context_signature(ns.provider, ns.model, context_window),
-        )
-        self._named_sessions.mark_running(chat_id, session_name, prompt)
-        exec_config = resolve_cli_config(self._config, self._observers.codex_cache)
         sub = BackgroundSubmit(
             chat_id=chat_id,
             prompt=prompt,
             message_id=message_id,
             thread_id=thread_id,
             user_id=effective_user_id,
-            reasoning_effort_override=selected.reasoning_effort or "",
+            reasoning_effort_override=ns.reasoning_effort,
             model_selection_origin="infrastructure",
             session_name=session_name,
-            context_window=context_window,
+            context_window=ns.context_window,
             inherit_topic_context=True,
             resume_session_id=ns.session_id,
             provider_override=ns.provider,
             model_override=ns.model,
         )
-        return self._observers.background.submit(sub, exec_config)
+        return self._observers.background.submit(sub, None)
 
     async def end_named_session(self, chat_id: int, name: str) -> bool:
         """Kill process and end a named session."""

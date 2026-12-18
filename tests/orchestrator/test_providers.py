@@ -165,6 +165,8 @@ class TestDefaultModelForProvider:
         cache = MagicMock()
         cache.models = [model]
         pm = _pm(codex_cache_fn=lambda: cache)
+        assert pm.default_model_for_provider("codex") == ""
+        pm._available_providers = frozenset({"codex"})
         assert pm.default_model_for_provider("codex") == "o4-mini"
 
     def test_codex_no_cache(self) -> None:

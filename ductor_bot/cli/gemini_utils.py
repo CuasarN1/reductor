@@ -70,7 +70,7 @@ def find_gemini_cli_js() -> str | None:
     return None
 
 
-def discover_gemini_models() -> frozenset[str]:
+def discover_gemini_models(*, require_complete: bool = False) -> frozenset[str]:
     """Discover Gemini models from the installed Gemini CLI config files.
 
     Two layouts are supported:
@@ -83,7 +83,11 @@ def discover_gemini_models() -> frozenset[str]:
        ``const`` identifiers defined in the same file.
     """
     for models_js in _gemini_models_js_candidates():
-        models = _discover_models_from_models_js(models_js)
+        if require_complete:
+            # Regex hits in arbitrary source text cannot establish absence.
+            models = _discover_models_via_node(models_js) if models_js.is_file() else frozenset()
+        else:
+            models = _discover_models_from_models_js(models_js)
         if models:
             return models
     for bundle_js in _gemini_bundle_candidates():
@@ -384,13 +388,13 @@ def _extract_models_from_valid_set(content: str) -> set[str]:
 
     Each identifier is looked up in *content* via
     ``IDENT = "gemini-..."`` (with or without ``const``/``var``).
-    Identifiers that cannot be resolved are silently skipped.
+    An unresolved member makes the entire set unsuitable for retirement checks.
     """
     set_block = _VALID_GEMINI_SET_RE.search(content)
     if not set_block:
         return set()
-    idents = _UPPER_IDENT_RE.findall(set_block.group(1))
-    if not idents:
+    idents = [item.strip() for item in set_block.group(1).split(",") if item.strip()]
+    if not idents or not all(_UPPER_IDENT_RE.fullmatch(item) for item in idents):
         return set()
 
     found: set[str] = set()
@@ -399,8 +403,9 @@ def _extract_models_from_valid_set(content: str) -> set[str]:
             r"\b" + re.escape(ident) + r"""\s*=\s*['"]((?:auto-)?gemini-[\w.\-]+)['"]"""
         )
         match = ident_re.search(content)
-        if match:
-            found.add(match.group(1))
+        if not match:
+            return set()
+        found.add(match.group(1))
     return found
 
 
