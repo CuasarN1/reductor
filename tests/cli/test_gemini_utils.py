@@ -301,7 +301,7 @@ async def test_gemini_hints_follow_active_binary_but_cannot_prove_absence(tmp_pa
             '{"name":"@google/gemini-cli","bin":{"gemini":"bundle/index.js"},"version":"1"}'
         )
         (root / "bundle/index.js").write_text(
-            f'const M="gemini-{name}"; const VALID_GEMINI_MODELS=new Set([M]);'
+            f'const M="gemini-{name}"; const VALID_GEMINI_MODELS=new Set([M]); VALID_GEMINI_MODELS.add("gemini-available");'
         )
     active = tmp_path / "active/@google/gemini-cli"
     cli = tmp_path / "gemini"
@@ -315,7 +315,7 @@ async def test_gemini_hints_follow_active_binary_but_cannot_prove_absence(tmp_pa
         assert cache.models == ("gemini-active",)
         assert find_gemini_cli_js() == str(cli.resolve())
         (active / "bundle/other.js").write_text(
-            'const M="gemini-stale"; const VALID_GEMINI_MODELS=new Set([M]);'
+            'const M="gemini-stale"; const VALID_GEMINI_MODELS=new Set([M]); VALID_GEMINI_MODELS.add("gemini-available");'
         )
         assert not cache.verified
         assert not discover_gemini_models(require_complete=True)

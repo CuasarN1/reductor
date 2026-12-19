@@ -281,10 +281,20 @@ class InternalAgentAPI:
                 status=400,
             )
 
+        from ductor_bot.i18n import t
         from ductor_bot.tasks.models import TaskSubmit, normalise_priority
 
+        chat = data.get("chat_id", 0)
+        actor = _optional_int(data.get("user_id"))
+        transport = _normalise_transport(str(data.get("transport") or ""))
+        if (
+            type(chat) is not int
+            or (chat and transport not in ("tg", "mx"))
+            or (data.get("user_id") is not None and (actor is None or actor <= 0))
+        ):
+            return web.json_response({"success": False, "error": t("model.task_owner")})
         submit = TaskSubmit(
-            chat_id=data.get("chat_id", 0),
+            chat_id=chat,
             prompt=prompt,
             message_id=0,
             thread_id=data.get("topic_id") or None,
@@ -294,8 +304,8 @@ class InternalAgentAPI:
             model_override=data.get("model") or "",
             thinking_override=data.get("thinking") or "",
             priority=normalise_priority(data.get("priority")),
-            user_id=_optional_int(data.get("user_id")),
-            transport=_normalise_transport(str(data.get("transport") or "tg")),
+            user_id=actor,
+            transport=transport or "tg",
             model_selection_origin="infrastructure",
             inherit_context=(
                 data.get("context_origin") == "topic" and data.get("transport", "tg") == "tg"

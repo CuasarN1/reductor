@@ -838,15 +838,17 @@ Only a recent, complete discovery for an authenticated provider can establish
 absence. Codex requires a successful app-server initialization, a recognized
 account from `account/read` and a complete `model/list` response to a request
 with `includeHidden`. A hidden ID can preserve an explicit pin. Automatic choices
-exclude hidden IDs. All three exchanges use the same local process. No account
+exclude hidden IDs, including after a queue wait or a restart. Automatic
+Codex choices and replacements require current discovery at dispatch. A manual
+pin can still be attempted during an outage. All three exchanges use the same local process. No account
 details are stored. Older CLI builds that cannot return this evidence, partial
 pages and ambiguous model IDs cannot authorize replacement. Account changes
 outside the bot may remain undetected until the next successful refresh.
 
-Gemini requires a versioned package whose declared binary resolves to the
-active executable and an unambiguous valid model set from its own bundle or
-private core module. This establishes local CLI support only. Wrappers and
-unresolved layouts cannot establish absence. Discovery cannot prove that a
+Gemini uses the active CLI package for model picker hints only. Static bundle
+literals and module exports cannot establish absence or account entitlement.
+Existing Gemini pins are preserved and the `auto` alias stays distinct from
+`provider-default`. Discovery cannot prove that a
 container's CLI matches the host, so Docker deployments require explicit pins.
 The Claude aliases and Antigravity settings provide no complete
 inventory, so these providers cannot establish retirement. A failed refresh,
@@ -880,16 +882,28 @@ A disconnect, SIGKILL or free-form CLI error cannot authorize replay.
 Heartbeat and file-based memory compaction can run on a verified substitute
 without changing the active conversation. A flush that needs the old conversation
 waits for compatible history. Interrupted background sessions require a new
-follow-up after the operator verifies prior effects. Task continuation without
-a compatible session requires a single nonempty `## Progress` section in that
-task's `TASKMEMORY.md`. Record completed actions and the next safe step directly
-under that heading. The next heading ends the checkpoint. A missing, ambiguous
-or template-only section leaves the earlier result and question intact.
+follow-up after the operator verifies prior effects. After a process interruption
+or when the previous session cannot be reused, put two lines directly under
+the single `## Progress` heading in the task's `TASKMEMORY.md`. For example,
+
+```markdown
+## Progress
+
+Completed review of the submitted invoice and verified its payment receipt.
+Next compare the receipt with the ledger without sending a payment.
+```
+
+The two field names are literal. A narrow legacy format also accepts a recorded
+action followed by a sentence starting with `Next` or `Only`. Comments, empty
+templates, duplicate headings and ambiguous notes are insufficient. Check the
+record against actual external effects before asking to continue.
 
 Task results and questions carry the recorded transport, chat, topic, task ID
-and actor. Only a structured actor or a Telegram private-chat identity can
-authorize another parent turn or a resume. A Matrix room ID cannot identify
-a user. With only a known room or group, delivery is limited to notification.
+and actor. Only a structured actor or an originating Telegram private chat can
+authorize another parent turn or a resume. A missing chat stays missing during
+authorization and storage. The configured Telegram notification address can
+receive a notice but grants no permissions. Old records with no attributed actor
+cannot authorize a resume. A Matrix room ID cannot identify a user.
 Unknown destinations never broadcast. Webhook wake uses the primary transport's
 configured Telegram users or Matrix rooms and the current conversation binding.
 Job overrides apply to standalone cron tasks.

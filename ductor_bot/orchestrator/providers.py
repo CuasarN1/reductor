@@ -221,7 +221,7 @@ class ProviderManager:
 
         if not self.has_verified_inventory(provider):
             if pending_preference or (provider == "codex" and automatic_model):
-                return t("model.pinned_unavailable", model=pending_preference or model)
+                return t("model.inventory_changed")
             return None
         if pending_preference and self.is_available_model(
             provider, pending_preference, include_hidden=not automatic_model

@@ -109,9 +109,10 @@ def _resolve_auto_model(provider: str, codex_cache: CodexModelCache | None) -> s
     if provider == "codex":
         if codex_cache is None or not codex_cache.verified or codex_cache.is_hardcoded_fallback:
             raise DuctorError("No verified Codex model inventory for automatic selection")
-        preferred = next((m.id for m in codex_cache.models if m.is_default), None)
-        recommended = next((m.id for m in codex_cache.models if m.is_recommended), None)
-        available = sorted(m.id for m in codex_cache.models)
+        eligible = [m for m in codex_cache.models if not m.hidden and m.supported_efforts]
+        preferred = min((m.id for m in eligible if m.is_default), default=None)
+        recommended = min((m.id for m in eligible if m.is_recommended), default=None)
+        available = sorted(m.id for m in eligible)
         if not available:
             raise DuctorError("No verified Codex model inventory for automatic selection")
         return preferred or recommended or available[0]

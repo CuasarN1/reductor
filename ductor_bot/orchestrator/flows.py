@@ -149,7 +149,7 @@ async def _prepare_normal(  # noqa: C901, PLR0912
     reasoning_effort_override = selected.reasoning_effort
     persisted_origin: str | None = None
     if model_override is not None:
-        persisted_origin = "manual"
+        persisted_origin = "automatic" if selected.automatic_model else "manual"
     elif session_target is not None and active:
         persisted_origin = active.model_origin
     elif active is None or (active.model_origin == "automatic" and not has_execution_history):
@@ -254,7 +254,6 @@ async def _update_session(
 ) -> None:
     """Store the real CLI session_id and update metrics."""
     if response.session_id and response.session_id != session.session_id:
-        session.archive_binding(session.provider)
         logger.info(
             "Session ID updated: %s -> %s",
             session.session_id[:8] if session.session_id else "<new>",

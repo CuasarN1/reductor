@@ -473,10 +473,13 @@ async def test_deferred_replacement_requires_live_inventory_at_launch(
 
 async def _seed_history(o, key=KEY, model=OLD):
     s, _ = await o._sessions.resolve_session(
-        key, provider="codex", model=model, model_origin="legacy"
+        key,
+        provider="codex",
+        model=model,
+        model_origin="legacy",
+        context_signature=f"{model}:100000",
     )
     s.session_id = "original"
-    s.applied_context_effective["codex"] = model + ":100000"
     await o._sessions.update_session(s)
     return s
 
@@ -560,6 +563,12 @@ async def test_restoration_replay(workspace):
         "\n## Progress\nAmbiguous",
         "\nwork",
         "\nOriginal request: work",
+        "\n<!-- Completed invoice review\nNext check the ledger -->",
+        "\n_No progress yet._",
+        "\n[ ] TODO",
+        "\nCompleted nothing yet\nNext verify the ledger",
+        "\nCompleted invoice review",
+        "\nReady for review",
     ],
 )
 async def test_no_checkpoint(workspace, tmp_path, direct, suffix):
@@ -785,3 +794,208 @@ async def test_uncertain_group_actor_cannot_resume(workspace, tmp_path, transpor
         hub.resume(entry.task_id, "review")
     cli.execute.assert_not_awaited()
     assert registry.get(entry.task_id).to_dict() == before
+
+
+@pytest.mark.parametrize("transport", ["tg", "mx"])
+@pytest.mark.parametrize("permitted", [False, True])
+async def test_notification_address_never_authorizes_child_or_parent(
+    workspace, tmp_path, transport, permitted
+):
+    from ductor_bot.bus.bus import MessageBus
+
+    orch, hub, registry, _ = _setup(workspace, tmp_path, _cache(NEW))
+    hub._cli_service = orch._cli_service
+    orch.config.model = OLD
+    orch.config.allowed_user_ids = [77]
+    hub.set_agent_chat_id("main", 77)
+    policy = ModelPolicyConfig(
+        enabled=True,
+        default=ModelPolicyRule(allowed_models=[OLD, NEW] if permitted else ["gpt-restricted"]),
+    )
+    orch.config.model_policy = policy
+    orch._cli_service.update_model_policy(policy, admin_user_ids=(77,))
+    orch._cli_service.update_available_providers(frozenset({"codex"}))
+    bus = MessageBus()
+    bus.set_injector(orch)
+    delivery = MagicMock(transport_name="tg", deliver=AsyncMock())
+    bus.register_transport(delivery)
+    bot = MagicMock(_bus=bus)
+    hub.set_result_handler("main", lambda result: TelegramBot.on_task_result(bot, result))
+    submit = replace(_submit(), chat_id=0, user_id=None, transport=transport, thread_id=None)
+    with patch("ductor_bot.cli.service.create_cli") as factory:
+        factory.return_value.send = AsyncMock(
+            return_value=CLIResponse(result="done", session_id="child")
+        )
+        if not permitted:
+            with pytest.raises(ValueError, match="not allowed"):
+                await hub.submit_routed(submit)
+            factory.assert_not_called()
+            assert not registry.list_all()
+            return
+        tid = await hub.submit_routed(submit)
+        await hub._in_flight[tid].asyncio_task
+        saved = TaskRegistry(tmp_path / "tasks.json", tmp_path / "tasks").get(tid)
+        assert (saved.chat_id, saved.user_id, saved.transport) == (0, None, transport)
+        factory.assert_called_once()
+        cfg = factory.call_args.args[0]
+        assert (cfg.chat_id, cfg.user_id, cfg.transport) == (0, None, transport)
+        if transport == "tg":
+            delivery.deliver.assert_awaited_once()
+            envelope = delivery.deliver.await_args.args[0]
+            assert (envelope.chat_id, envelope.user_id, envelope.needs_injection) == (
+                77,
+                None,
+                False,
+            )
+        else:
+            delivery.deliver.assert_not_awaited()
+        with pytest.raises(ValueError, match="owner"):
+            await hub.resume_routed(tid, "continue")
+
+
+async def test_legacy_owner_dm_without_actor_is_not_a_private_input(workspace, tmp_path):
+    _, hub, registry, cli = _setup(workspace, tmp_path, _cache(NEW))
+    entry = registry.create(replace(_submit(), chat_id=77, user_id=None), "codex", NEW)
+    assert entry.user_id == 77
+    registry.update_status(entry.task_id, "done", user_id=None, session_id="prior")
+    hub._registry = TaskRegistry(tmp_path / "tasks.json", tmp_path / "tasks")
+    with pytest.raises(ValueError, match="owner"):
+        await hub.resume_routed(entry.task_id, "continue")
+    cli.execute.assert_not_awaited()
+
+
+@pytest.mark.parametrize("visibility", ["hidden", "offline"])
+@pytest.mark.parametrize("pin", [None, OLD, NEW])
+async def test_queue_rechecks_automatic_and_explicit_targets(workspace, tmp_path, visibility, pin):
+    orch, hub, _registry, _ = _setup(workspace, tmp_path, _cache(NEW))
+    hub._cli_service = orch._cli_service
+    orch._cli_service.update_available_providers(frozenset({"codex"}))
+    job = await orch.route_task_overrides(KEY, "run", TaskOverrides(model=pin))
+    with patch("ductor_bot.cli.service.create_cli") as factory:
+        factory.return_value.send = AsyncMock(return_value=CLIResponse(result="done"))
+        tid = await hub.submit_routed(replace(_submit(), model_override=pin or ""))
+        orch._providers._codex_cache_fn = lambda: (
+            None
+            if visibility == "offline"
+            else _inventory(replace(_cache(NEW).models[0], hidden=True))
+        )
+        await hub._in_flight[tid].asyncio_task
+        saved = TaskRegistry(tmp_path / "tasks.json", tmp_path / "tasks").get(tid)
+        assert saved.automatic_model == (pin is None)
+        assert saved.status == ("done" if pin == NEW else "failed")
+        if pin == NEW:
+            factory.assert_called_once()
+            assert job.bind().model == NEW
+        else:
+            factory.assert_not_called()
+            with pytest.raises(ValueError, match="/model"):
+                job.bind()
+
+
+async def test_hidden_model_is_not_a_heuristic_candidate(retired):
+    retired.config.model = "provider-default"
+    retired.config.model_policy = ModelPolicyConfig(
+        enabled=True,
+        users={
+            "43": ModelPolicyRule(allowed_models=[NEW, "gpt-visible"], allow_model_switch=False)
+        },
+    )
+    retired._providers._codex_cache_fn = lambda: _inventory(
+        replace(_model(NEW), hidden=True), _model("gpt-visible", default=True)
+    )
+    target = await retired.resolve_policy_execution_target(KEY, "hello")
+    assert target.model == "gpt-visible"
+    assert target.automatic_model
+
+
+async def test_late_direct_refusal_preserves_status_and_identity(workspace, tmp_path):
+    orch, hub, registry, _ = _setup(workspace, tmp_path, _cache(NEW))
+    hub._cli_service = orch._cli_service
+    orch._cli_service.update_available_providers(frozenset({"codex"}))
+    entry = registry.create(_submit(), "codex", OLD)
+    registry.update_status(
+        entry.task_id,
+        "failed",
+        session_id="before",
+        result_preview="partial",
+        last_question="pending",
+    )
+    registry.taskmemory_path(entry.task_id).write_text(
+        "## Progress\nCompleted first file review\nNext verify remaining files"
+    )
+    before = entry.to_dict()
+
+    async def route(submit, target):
+        selected = await orch.route_task_submit(submit, target)
+        orch._providers._codex_cache_fn = lambda: _cache(OLD)
+        return selected
+
+    hub.set_route_handler("main", route)
+    with patch("ductor_bot.cli.service.create_cli") as factory:
+        hub.resume(entry.task_id, "continue")
+        await hub._in_flight[entry.task_id].asyncio_task
+        factory.assert_not_called()
+    assert not hub._in_flight
+    assert registry.get(entry.task_id).to_dict() == before
+
+
+async def test_capacity_denial_releases_named_followup(retired):
+    from ductor_bot.background.observer import BackgroundObserver
+
+    retired._observers.background = BackgroundObserver(
+        retired.paths, timeout_seconds=30, cli_service=retired._cli_service
+    )
+    ns = retired.named_sessions.create(KEY.chat_id, "codex", OLD, "first", user_id=KEY.user_id)
+    retired.named_sessions.update_after_response(KEY.chat_id, ns.name, "original")
+    with (
+        patch("ductor_bot.background.observer.MAX_TASKS_PER_CHAT", 0),
+        pytest.raises(ValueError, match="Too many"),
+    ):
+        await retired.submit_named_followup_bg(
+            KEY.chat_id, ns.name, "next", 1, KEY.topic_id, KEY.user_id
+        )
+    saved = NamedSessionRegistry(retired.paths.named_sessions_path).get(KEY.chat_id, ns.name)
+    assert saved.status == "idle"
+    assert "original" in (saved.session_id, saved.previous_session_id)
+
+
+async def test_timeout_preserves_authoritative_id(retired):
+    await _seed_history(retired, KEY, NEW)
+    retired._cli_service.execute.return_value = AgentResponse(
+        "", timed_out=True, is_error=True, session_id="different"
+    )
+    with patch.object(retired._process_registry, "kill_by_chat_topic", new=AsyncMock()):
+        await retired.handle_message(KEY, "continue")
+    retired._cli_service.execute.assert_awaited_once()
+    assert retired._cli_service.execute.await_args.args[0].resume_session == "original"
+    assert (await retired._sessions.get_active(KEY)).session_id == "original"
+
+
+async def test_successful_cli_id_rotation_archives_prior_identity(retired):
+    await _seed_history(retired, KEY, NEW)
+    retired._cli_service.execute.return_value = AgentResponse("done", session_id="rotated")
+    await retired.handle_message(KEY, "continue")
+    current = await retired._sessions.get_active(KEY)
+    assert (current.session_id, current.previous_binding["session_id"]) == ("rotated", "original")
+
+
+async def test_automatic_task_cannot_resume_from_stale_inventory(workspace, tmp_path):
+    orch, hub, registry, _ = _setup(workspace, tmp_path, _cache(NEW))
+    hub._cli_service = orch._cli_service
+    orch._cli_service.update_available_providers(frozenset({"codex"}))
+    with patch("ductor_bot.cli.service.create_cli") as factory:
+        factory.return_value.send = AsyncMock(
+            return_value=CLIResponse(result="done", session_id="saved")
+        )
+        tid = await hub.submit_routed(_submit())
+        await hub._in_flight[tid].asyncio_task
+        hub._registry = TaskRegistry(tmp_path / "tasks.json", tmp_path / "tasks")
+        assert hub._registry.get(tid).automatic_model
+        orch._providers._codex_cache_fn = lambda: None
+        await hub.resume_routed(tid, "verify")
+        await hub._in_flight[tid].asyncio_task
+        factory.assert_called_once()
+        saved = hub._registry.get(tid)
+        assert saved.session_id == "saved"
+        assert saved.result_preview == registry.get(tid).result_preview
+        assert saved.status != "running"

@@ -917,11 +917,14 @@ class TaskHub:
 
             # Accumulate turns (resume adds to previous count)
             total_turns = entry.num_turns + response.num_turns
+            session_id = entry.session_id
+            if status in {"done", "waiting"} and response.session_id:
+                session_id = response.session_id
 
             self._registry.update_status(
                 entry.task_id,
                 status,
-                session_id=entry.session_id if response.is_error else (response.session_id or ""),
+                session_id=session_id,
                 completed_at=time.time(),
                 elapsed_seconds=elapsed,
                 error=error,
@@ -930,7 +933,6 @@ class TaskHub:
             )
 
             result_text = response.result or ""
-            session_id = entry.session_id if response.is_error else (response.session_id or "")
 
             # Append TASKMEMORY.md content so the parent gets the full picture.
             # Also include it on cancelled tasks (MED #1): partial work a

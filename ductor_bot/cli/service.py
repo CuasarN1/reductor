@@ -236,17 +236,7 @@ class CLIService:
                 result=f"Router provider '{provider}' is not authenticated.",
                 is_error=True,
             )
-        if self.inventory_denial and (
-            reason := self.inventory_denial(
-                provider,
-                _model,
-                request.reasoning_effort_override or self._config.reasoning_effort,
-                None,
-                "",
-                "",
-                request.automatic_model,
-            )
-        ):
+        if reason := self._inventory_error(request, provider, _model):
             return AgentResponse(result=reason, is_error=True)
         if request.resume_session or request.continue_session:
             return AgentResponse(result="Router requests must be stateless.", is_error=True)
@@ -449,6 +439,24 @@ class CLIService:
             )
         )
 
+    def _inventory_error(self, request: AgentRequest, provider: str, model: str) -> str | None:
+        """Automatic work is never eligible without a current inventory check."""
+        if self.inventory_denial is None:
+            if request.preferred_model or (provider == "codex" and request.automatic_model):
+                from ductor_bot.i18n import t
+
+                return t("model.pinned_unavailable", model=request.preferred_model or model)
+            return None
+        return self.inventory_denial(
+            provider,
+            model,
+            request.reasoning_effort_override or self._config.reasoning_effort,
+            request.context_window_override,
+            request.context_signature,
+            request.preferred_model,
+            request.automatic_model,
+        )
+
     def validate_dispatch(self, request: AgentRequest) -> None:
         """Check queued work before committing its running state."""
         if reason := self.dispatch_denial(request):
@@ -457,17 +465,7 @@ class CLIService:
     def dispatch_denial(self, request: AgentRequest) -> str | None:
         """Return model-policy denial text for this request, if any."""
         provider, model = self.resolve_provider(request)
-        if self.inventory_denial and (
-            reason := self.inventory_denial(
-                provider,
-                model,
-                request.reasoning_effort_override or self._config.reasoning_effort,
-                request.context_window_override,
-                request.context_signature,
-                request.preferred_model,
-                request.automatic_model,
-            )
-        ):
+        if reason := self._inventory_error(request, provider, model):
             return reason
         user_id = subject_id_for_request(request.user_id, request.chat_id, request.transport)
         if user_id is not None and user_id in self._config.model_policy_admin_user_ids:

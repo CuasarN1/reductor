@@ -402,6 +402,16 @@ class NamedSessionRegistry:
         ns = self._sessions.get((chat_id, name))
         if ns is None:
             return
+        if session_id and ns.session_id and session_id != ns.session_id:
+            ns.previous_session_id = ns.session_id
+            ns.binding_history += (
+                {
+                    "model": ns.model,
+                    "provider": ns.provider,
+                    "session_id": ns.session_id,
+                    "context": ns.context_signature,
+                },
+            )
         if session_id:
             ns.session_id = session_id
         ns.message_count += 1

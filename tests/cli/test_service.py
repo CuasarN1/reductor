@@ -525,6 +525,7 @@ async def test_replacement_does_not_bypass_revoked_preference_at_dispatch() -> N
             enabled=True, default=ModelPolicyRule(allowed_models=["gpt-new"])
         )
     )
+    service.inventory_denial = lambda *_args: None
     with patch("ductor_bot.cli.service.create_cli") as factory:
         response = await service.execute(
             AgentRequest(
@@ -543,6 +544,7 @@ async def test_replacement_does_not_bypass_revoked_preference_at_dispatch() -> N
 @pytest.mark.parametrize("event", [True, False])
 async def test_streaming_replacement_does_not_replay_on_disconnect(event: bool) -> None:
     service = _make_service()
+    service.inventory_denial = lambda *_args: None
     attempts = 0
 
     async def stream(*_args: Any, **_kwargs: Any) -> AsyncGenerator[StreamEvent, None]:

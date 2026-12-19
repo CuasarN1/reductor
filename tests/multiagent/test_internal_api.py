@@ -248,6 +248,19 @@ class TestHandleHealth:
 
 
 class TestHandleTaskCreate:
+    async def test_unattributed_destination_is_not_a_telegram_identity(
+        self,
+        client: TestClient,
+        api: InternalAgentAPI,
+    ) -> None:
+        hub = MagicMock()
+        hub.submit_routed = AsyncMock()
+        api.set_task_hub(hub)
+        for fields in ({"chat_id": 77}, {"chat_id": 77, "transport": "tg", "user_id": False}):
+            response = await client.post("/tasks/create", json={"prompt": "work", **fields})
+            assert not (await response.json())["success"]
+        hub.submit_routed.assert_not_awaited()
+
     async def test_unpinned_create_routes_with_originating_identity(
         self,
         client: TestClient,

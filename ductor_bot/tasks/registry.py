@@ -279,6 +279,17 @@ class TaskRegistry:
         entry = self._entries.get(task_id)
         if entry is None:
             return
+        incoming = kwargs.get("session_id")
+        if incoming and entry.session_id and incoming != entry.session_id:
+            entry.previous_session_id = entry.session_id
+            entry.binding_history += (
+                {
+                    "model": entry.model,
+                    "provider": entry.provider,
+                    "session_id": entry.session_id,
+                    "context": entry.context_signature,
+                },
+            )
         entry.status = status
         for key, value in kwargs.items():
             if hasattr(entry, key):

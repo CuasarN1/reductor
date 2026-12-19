@@ -696,7 +696,8 @@ class SessionManager:
                     total_tokens=data.total_tokens,
                 )
                 continue
-            if data.session_id:
+            if data.session_id and data.session_id != existing.session_id:
+                current.archive_binding(provider)
                 existing.session_id = data.session_id
             existing.message_count = max(existing.message_count, data.message_count)
             existing.total_cost_usd = max(existing.total_cost_usd, data.total_cost_usd)

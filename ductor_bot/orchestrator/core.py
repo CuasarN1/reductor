@@ -496,7 +496,7 @@ class Orchestrator:
             if selected.preferred_model and not self._providers.has_verified_inventory(
                 selected.provider
             ):
-                raise ValueError(t("model.pinned_unavailable", model=selected.preferred_model))
+                raise ValueError(t("model.inventory_changed"))
             current = self._providers.resolve_preference(selected, user_id)
             if reason := self._providers.inventory_denial(
                 current.provider,
