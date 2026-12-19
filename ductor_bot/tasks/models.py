@@ -134,6 +134,11 @@ class TaskEntry:
         origin = d.get("model_selection_origin", "user")
         if origin not in {"user", "policy", "infrastructure"}:
             origin = "user"
+        # Before v0.20.1 even a restart could be persisted as a plain failure.
+        # Only an explicit false records a known pre-dispatch refusal.
+        interrupted = d.get("interrupted")
+        if not isinstance(interrupted, bool):
+            interrupted = d.get("status") in ("failed", "cancelled")
         return cls(
             task_id=d["task_id"],
             chat_id=d["chat_id"],
@@ -168,7 +173,7 @@ class TaskEntry:
             preferred_model=str(d.get("preferred_model", "")),
             automatic_model=d.get("automatic_model", origin == "policy") is not False,
             binding_history=tuple(d.get("binding_history", [])),
-            interrupted=d.get("interrupted") is True,
+            interrupted=interrupted,
             previous_session_id=str(d.get("previous_session_id", "")),
         )
 

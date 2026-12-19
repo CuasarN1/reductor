@@ -1039,3 +1039,81 @@ async def test_interruption_requires_progress_even_with_compatible_id(
     assert cli.execute.await_count == 2
     assert registry.get(tid).to_dict() == before
     await hub.shutdown()
+
+
+@pytest.mark.parametrize("direct", [True, False])
+@pytest.mark.parametrize("history", ["failed", "cancelled", "done", "waiting", "predispatch"])
+async def test_upgrade_with_compatible_session(workspace, tmp_path, direct, history):
+    # v0.20.0 stored failures (including restart recovery) without provenance.
+    record = {
+        "task_id": "previous",
+        "chat_id": -400,
+        "user_id": 43,
+        "thread_id": 22,
+        "transport": "tg",
+        "provider": "codex",
+        "model": NEW,
+        "context_signature": f"{NEW}:100000",
+        "session_id": "saved",
+        "status": history,
+        "last_question": "waiting for input",
+        "result_preview": "partial",
+        "original_prompt": "Do not repeat this request",
+    }
+    if history == "predispatch":
+        record.update(status="failed", interrupted=False)
+    path = tmp_path / "tasks.json"
+    path.write_text(json.dumps({"tasks": [record]}))
+    memory = tmp_path / "tasks" / "previous" / "TASKMEMORY.md"
+    memory.parent.mkdir(parents=True)
+    memory.write_text("## Progress\n<!-- Add progress here -->\n")
+    before = path.read_bytes()
+    _, hub, registry, cli = _setup(workspace, tmp_path, _inventory(_model(NEW, default=True)))
+    entry = registry.get("previous")
+    interrupted = history in {"failed", "cancelled"}
+    assert entry.interrupted is interrupted
+
+    async def resume():
+        if direct:
+            hub.resume("previous", "verify only")
+        else:
+            await hub.resume_routed("previous", "verify only")
+        await hub._in_flight["previous"].asyncio_task
+
+    if interrupted:
+        snapshot = entry.to_dict()
+        route = AsyncMock(wraps=hub._route_handlers["main"])
+        hub.set_route_handler("main", route)
+        if direct:
+            await resume()
+            refusal = hub._result_handlers["main"].await_args.args[0]
+            assert not refusal.allow_injection
+            assert "TASKMEMORY" in refusal.error
+        else:
+            with pytest.raises(ValueError, match="TASKMEMORY"):
+                await resume()
+        route.assert_not_awaited()
+        cli.execute.assert_not_awaited()
+        assert not hub._in_flight
+        assert registry.get("previous").to_dict() == snapshot
+        assert path.read_bytes() == before
+        memory.write_text(
+            "## Description\nExcluded detail\n## Progress\nCompleted receipt reconciliation\n"
+            "Next verify ledger entries\n## Notes\nUnrelated note"
+        )
+    await resume()
+    cli.execute.assert_awaited_once()
+    request = cli.execute.await_args.args[0]
+    assert request.resume_session == "saved"
+    assert request.prompt.count("<progress>") == int(interrupted)
+    if interrupted:
+        assert "Completed receipt reconciliation\nNext verify ledger entries" in request.prompt
+    assert "verify only" in request.prompt
+    assert all(
+        text not in request.prompt
+        for text in ("Excluded detail", "Unrelated note", record["original_prompt"])
+    )
+    loaded = TaskRegistry(path, tmp_path / "tasks").get("previous")
+    assert loaded.status == "done"
+    assert not loaded.interrupted
+    await hub.shutdown()

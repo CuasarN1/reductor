@@ -882,10 +882,12 @@ A disconnect, SIGKILL or free-form CLI error cannot authorize replay.
 Heartbeat and file-based memory compaction can run on a verified substitute
 without changing the active conversation. A flush that needs the old conversation
 waits for compatible history. Interrupted background sessions require a new
-follow-up after the operator verifies prior effects. After a timeout, cancellation,
-CLI failure or process interruption, or when the previous session cannot be
-reused, put two lines directly under
-the single `## Progress` heading in the task's `TASKMEMORY.md`. For example,
+follow-up after the operator verifies prior effects. Failed and cancelled tasks
+from v0.20.0 lack interruption records and require a checkpoint even if the
+previous CLI session is still usable. After a timeout, cancellation, CLI failure
+or process interruption, or when the previous session cannot be reused, put two
+lines directly under the single `## Progress` heading in the task's
+`TASKMEMORY.md`. For example,
 
 ```markdown
 ## Progress
