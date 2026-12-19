@@ -582,10 +582,9 @@ class TaskHub:
             return f"Error: No question handler for agent '{entry.parent_agent}'"
 
         logger.info(
-            "Task %s forwarding question to '%s': %s",
+            "Task %s forwarding question to '%s'",
             task_id,
             entry.parent_agent,
-            question[:80],
         )
 
         self._registry.update_status(
@@ -925,6 +924,7 @@ class TaskHub:
                 entry.task_id,
                 status,
                 session_id=session_id,
+                interrupted=status in {"failed", "cancelled"},
                 completed_at=time.time(),
                 elapsed_seconds=elapsed,
                 error=error,
@@ -984,6 +984,7 @@ class TaskHub:
             self._registry.update_status(
                 entry.task_id,
                 "cancelled",
+                interrupted=True,
                 completed_at=time.time(),
                 elapsed_seconds=elapsed,
             )
@@ -1024,6 +1025,7 @@ class TaskHub:
                 self._registry.update_status(
                     entry.task_id,
                     "failed",
+                    interrupted=not binding,
                     completed_at=time.time(),
                     elapsed_seconds=elapsed,
                     error=error_msg,

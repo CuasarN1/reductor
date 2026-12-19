@@ -999,3 +999,43 @@ async def test_automatic_task_cannot_resume_from_stale_inventory(workspace, tmp_
         assert saved.session_id == "saved"
         assert saved.result_preview == registry.get(tid).result_preview
         assert saved.status != "running"
+
+
+@pytest.mark.parametrize("direct", [True, False])
+@pytest.mark.parametrize("failure", ["timeout", "cancel", "exception"])
+async def test_interruption_requires_progress_even_with_compatible_id(
+    workspace, tmp_path, direct, failure
+):
+    _, hub, registry, cli = _setup(workspace, tmp_path, _cache(NEW))
+    tid = await hub.submit_routed(_submit())
+    await hub._in_flight[tid].asyncio_task
+    assert registry.get(tid).session_id == "saved"
+    cli.execute.side_effect = [
+        RuntimeError()
+        if failure == "exception"
+        else AgentResponse(
+            result="",
+            timed_out=failure == "timeout",
+            is_error=True,
+            returncode=143 if failure == "cancel" else 1,
+            session_id="unconfirmed",
+        )
+    ]
+    await hub.resume_routed(tid, "inspect receipt")
+    await hub._in_flight[tid].asyncio_task
+    assert cli.execute.await_count == 2
+    hub._registry = registry = TaskRegistry(tmp_path / "tasks.json", tmp_path / "tasks")
+    entry = registry.get(tid)
+    assert entry.interrupted
+    assert entry.session_id == "saved"
+    assert entry.status == ("cancelled" if failure == "cancel" else "failed")
+    before = entry.to_dict()
+    if direct:
+        hub.resume(tid, "continue")
+        await hub._in_flight[tid].asyncio_task
+    else:
+        with pytest.raises(ValueError, match="TASKMEMORY"):
+            await hub.resume_routed(tid, "continue")
+    assert cli.execute.await_count == 2
+    assert registry.get(tid).to_dict() == before
+    await hub.shutdown()
