@@ -80,8 +80,8 @@ def _check_owner(entry: TaskEntry) -> None:
         entry.transport not in ("tg", "mx")
         or type(entry.chat_id) is not int
         or not entry.chat_id
-        or (entry.user_id is None and not (entry.transport == "tg" and entry.chat_id > 0))
-        or (entry.user_id is not None and (type(entry.user_id) is not int or entry.user_id <= 0))
+        or type(entry.user_id) is not int
+        or entry.user_id <= 0
     ):
         raise ValueError(t("model.task_owner"))
 
@@ -125,7 +125,7 @@ class TaskHub:
         # that await atomic per capacity bucket/task so concurrent requests do
         # not both spend classifier tokens and then race on submit/resume.
         self._routing_locks: dict[tuple[str, int | str], tuple[asyncio.Lock, int]] = {}
-        self._agent_chat_ids: dict[str, int] = {}
+        self._notification_chats: dict[str, int] = {}
         self._maintenance_task: asyncio.Task[None] | None = None
         # #92: registry used to kill task subprocess trees on cancel. A single
         # shared registry works when all task subprocesses register into it
@@ -188,8 +188,8 @@ class TaskHub:
         self._agent_tasks_dirs[agent_name] = paths.tasks_dir
 
     def set_agent_chat_id(self, agent_name: str, chat_id: int) -> None:
-        """Register the primary chat_id for an agent (for resolving CLI-submitted tasks)."""
-        self._agent_chat_ids[agent_name] = chat_id
+        """Set the Telegram notification destination only. Never used for execution."""
+        self._notification_chats[agent_name] = chat_id
 
     def _check_enabled(self) -> None:
         if not self._config.enabled:
@@ -198,14 +198,6 @@ class TaskHub:
         if self._cli_service is None and not self._cli_services:
             msg = "CLIService not available"
             raise ValueError(msg)
-
-    def _resolve_submit_chat_id(self, submit: TaskSubmit) -> None:
-        """Fill CLI-submitted tasks with their parent agent's primary chat."""
-        if submit.chat_id:
-            return
-        resolved = self._agent_chat_ids.get(submit.parent_agent, 0)
-        if resolved:
-            submit.chat_id = resolved
 
     @asynccontextmanager
     async def _routing_lock(self, key: tuple[str, int | str]) -> AsyncIterator[None]:
@@ -225,7 +217,6 @@ class TaskHub:
     async def submit_routed(self, submit: TaskSubmit) -> str:
         """Policy-route a new task exactly once, then create and spawn it."""
         self._check_enabled()
-        self._resolve_submit_chat_id(submit)
         async with self._routing_lock(("submit", submit.chat_id)):
             self._check_submit_capacity(submit)
             handler = self._route_handlers.get(submit.parent_agent)
@@ -270,8 +261,6 @@ class TaskHub:
         """Create a task, spawn CLI subprocess. Returns task_id."""
         self._check_enabled()
 
-        # Resolve chat_id: CLI subprocess doesn't know it, look up from agent name
-        self._resolve_submit_chat_id(submit)
         if submit.model_selection_origin is None:
             submit.model_selection_origin = (
                 "user" if submit.model_override or submit.provider_override else "infrastructure"
@@ -610,9 +599,14 @@ class TaskHub:
                 entry.task_id,
                 question,
                 entry.prompt_preview,
-                entry.chat_id,
-                entry.thread_id,
-                entry.user_id,
+                entry.chat_id
+                or (
+                    self._notification_chats.get(entry.parent_agent, 0)
+                    if entry.transport == "tg"
+                    else 0
+                ),
+                entry.thread_id if entry.chat_id else None,
+                entry.user_id if entry.chat_id else None,
                 entry.transport,
             )
         except Exception:
@@ -1015,6 +1009,13 @@ class TaskHub:
 
     async def _deliver(self, result: TaskResult) -> None:
         """Deliver result to the parent agent's registered callback."""
+        if not result.chat_id and result.transport == "tg":
+            result = replace(
+                result,
+                notification_chat_id=self._notification_chats.get(result.parent_agent, 0),
+                allow_injection=False,
+                thread_id=None,
+            )
         handler = self._result_handlers.get(result.parent_agent)
         if handler is None:
             logger.warning(

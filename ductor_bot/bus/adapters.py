@@ -257,13 +257,24 @@ def from_task_result(result: TaskResult) -> Envelope:
     done/failed: acquire lock, inject into parent session.
     cancelled/timeout: unicast notification only (no injection).
     """
-    needs_inject = result.allow_injection and result.status in ("done", "failed")
+    needs_inject = (
+        result.allow_injection and bool(result.chat_id) and result.status in ("done", "failed")
+    )
+    actor = result.user_id
+    if (
+        needs_inject
+        and actor is None
+        and result.transport == "tg"
+        and type(result.chat_id) is int
+        and result.chat_id > 0
+    ):
+        actor = result.chat_id
     prompt = _build_task_injection_prompt(result) if needs_inject else ""
     return Envelope(
         origin=Origin.TASK_RESULT,
-        user_id=result.user_id,
+        user_id=actor if result.chat_id else None,
         transport=result.transport,
-        chat_id=result.chat_id,
+        chat_id=result.chat_id or result.notification_chat_id,
         topic_id=result.thread_id,
         prompt=prompt,
         prompt_preview=result.prompt_preview,

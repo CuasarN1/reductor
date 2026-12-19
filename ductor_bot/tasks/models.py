@@ -198,3 +198,4 @@ class TaskResult:
     user_id: int | None = None
     transport: str = ""
     allow_injection: bool = True
+    notification_chat_id: int = 0

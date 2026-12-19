@@ -1312,7 +1312,11 @@ class Orchestrator:
             model_override=ns.model,
             preferred_model=ns.preferred_model,
         )
-        return self._observers.background.submit(sub, None)
+        try:
+            return self._observers.background.submit(sub, None)
+        except Exception:
+            self._named_sessions.release(ns)
+            raise
 
     async def end_named_session(self, chat_id: int, name: str) -> bool:
         """Kill process and end a named session."""

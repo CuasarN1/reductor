@@ -412,9 +412,9 @@ class AgentSupervisor:
         hub.set_result_handler(name, stack.bot.on_task_result)
         hub.set_question_handler(name, stack.bot.on_task_question)
 
-        # Register agent's primary chat_id for resolving CLI-submitted tasks
-        if stack.config.allowed_user_ids:
-            hub.set_agent_chat_id(name, stack.config.allowed_user_ids[0])
+        # Delivery only. Also clear a previous destination on configuration reload.
+        users = stack.config.allowed_user_ids
+        hub.set_agent_chat_id(name, users[0] if users else 0)
 
         logger.debug("Task hub wired for agent '%s'", name)
 

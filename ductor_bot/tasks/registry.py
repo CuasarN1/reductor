@@ -212,7 +212,15 @@ class TaskRegistry:
             tasks_dir=str(resolved_dir),
             thread_id=submit.thread_id,
             priority=normalise_priority(priority or submit.priority),
-            user_id=submit.user_id,
+            # A private Telegram input identifies its sender. Legacy records without
+            # this attribution could instead contain a synthesized notification DM.
+            user_id=submit.user_id
+            if submit.user_id is not None
+            else (
+                submit.chat_id
+                if submit.transport == "tg" and type(submit.chat_id) is int and submit.chat_id > 0
+                else None
+            ),
             transport=submit.transport,
             model_selection_origin=submit.model_selection_origin or "infrastructure",
             context_window=submit.context_window,

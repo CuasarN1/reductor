@@ -313,8 +313,8 @@ async def _handle_timeout(
     model_name, _provider_name = _request_target(orch, request)
     await orch._process_registry.kill_by_chat_topic(key.chat_id, key.topic_id)
 
-    # Persist the session_id captured from SystemInitEvent so resume works.
-    if response.session_id and response.session_id != session.session_id:
+    # Partial responses cannot supersede the authoritative resumed identity.
+    if response.session_id and not session.session_id:
         logger.info(
             "Timeout: preserving session_id %s for resume",
             response.session_id[:8],
