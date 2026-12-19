@@ -7,7 +7,7 @@ import secrets
 from collections.abc import Awaitable, Callable
 from typing import Protocol, runtime_checkable
 
-from ductor_bot.bus.envelope import DeliveryMode, Envelope, LockMode
+from ductor_bot.bus.envelope import DeliveryMode, Envelope, LockMode, Origin
 from ductor_bot.bus.lock_pool import LockPool
 
 logger = logging.getLogger(__name__)
@@ -39,7 +39,7 @@ class SessionInjector(Protocol):
     ``envelope.needs_injection`` is True.
     """
 
-    async def inject_prompt(
+    async def inject_prompt(  # noqa: PLR0913
         self,
         prompt: str,
         chat_id: int,
@@ -47,6 +47,7 @@ class SessionInjector(Protocol):
         *,
         topic_id: int | None = None,
         transport: str = "tg",
+        user_id: int | None = None,
     ) -> str:
         """Execute *prompt* in the active session. Returns response text."""
         ...
@@ -99,6 +100,14 @@ class MessageBus:
 
     async def submit(self, envelope: Envelope) -> None:
         """Route an envelope: assign ID, acquire lock, inject, deliver."""
+        if envelope.origin in {Origin.TASK_RESULT, Origin.TASK_QUESTION}:
+            if envelope.transport not in {"tg", "mx"} or not envelope.chat_id:
+                logger.warning("Task delivery has no verified destination")
+                return
+            if type(envelope.user_id) is not int or envelope.user_id <= 0:
+                # A legacy result may still be delivered to its recorded chat,
+                # but it cannot authorize a new CLI turn.
+                envelope.needs_injection = False
         if not envelope.envelope_id:
             envelope.envelope_id = secrets.token_hex(6)
 
@@ -135,6 +144,7 @@ class MessageBus:
                     label,
                     topic_id=envelope.topic_id,
                     transport=envelope.transport,
+                    user_id=envelope.user_id,
                 )
                 envelope.result_text = response
             except Exception:
@@ -152,7 +162,7 @@ class MessageBus:
 
         await self._deliver(envelope)
 
-    async def _deliver(self, envelope: Envelope) -> None:
+    async def _deliver(self, envelope: Envelope) -> None:  # noqa: C901
         """Route to the correct transport(s) with cascading fallback."""
         if not self._transports:
             logger.warning(
@@ -195,6 +205,13 @@ class MessageBus:
                 )
 
         # Cascading fallback: target transport not registered at all.
+        if not matching and envelope.origin in {
+            Origin.TASK_RESULT,
+            Origin.TASK_QUESTION,
+            Origin.WEBHOOK_WAKE,
+        }:
+            logger.warning("Scoped delivery transport unavailable")
+            return
         if not matching and others:
             logger.warning(
                 "Transport '%s' not available for envelope origin=%s, falling back to %s",

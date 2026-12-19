@@ -52,12 +52,13 @@ async def _inject_prompt(  # noqa: PLR0913
     *,
     topic_id: int | None = None,
     transport: str = "tg",
+    user_id: int | None = None,
 ) -> str:
     """Execute *prompt* in the current active session and update session state.
 
     Shared by ``handle_async_interagent_result`` and ``inject_prompt``.
     """
-    key = SessionKey(transport=transport, chat_id=chat_id, topic_id=topic_id)
+    key = SessionKey(transport=transport, chat_id=chat_id, topic_id=topic_id, user_id=user_id)
     active = await orch._sessions.get_active(key)
     try:
         selected = await orch.resolve_policy_execution_target(
@@ -92,6 +93,7 @@ async def _inject_prompt(  # noqa: PLR0913
         topic_id=topic_id,
         transport=transport,
         process_label=process_label,
+        user_id=user_id,
         provider_override=provider,
         model_override=model,
         preferred_model=selected.preferred_model,

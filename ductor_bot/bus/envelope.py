@@ -83,6 +83,7 @@ class Envelope:
     model: str = ""
     session_name: str = ""
     session_id: str = ""
+    user_id: int | None = None
 
     @property
     def lock_key(self) -> tuple[int, int | None]:

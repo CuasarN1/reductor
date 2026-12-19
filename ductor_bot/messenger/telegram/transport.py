@@ -67,6 +67,8 @@ class TelegramTransport:
             reply_to_message_id=envelope.reply_to_message_id,
             allowed_roots=self._roots(),
             thread_id=envelope.topic_id or envelope.thread_id,
+            user_id=envelope.user_id,
+            task_id=envelope.metadata.get("task_id", ""),
         )
 
     async def _send_queued(
@@ -87,6 +89,8 @@ class TelegramTransport:
             reply_to_message_id=o.reply_to_message_id,
             thread_id=o.thread_id,
             allowed_roots=o.allowed_roots,
+            user_id=o.user_id,
+            task_id=o.task_id,
         )
         if delivery_id is not None:
             await drain_once(self._bot.bot_instance, root)

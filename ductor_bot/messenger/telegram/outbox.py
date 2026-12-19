@@ -66,6 +66,8 @@ def enqueue_text(  # noqa: PLR0913
     thread_id: int | None = None,
     allowed_roots: Sequence[Path] | None = None,
     delivery_id: str | None = None,
+    user_id: int | None = None,
+    task_id: str = "",
 ) -> str | None:
     clean = text.strip()
     if not clean:
@@ -75,6 +77,9 @@ def enqueue_text(  # noqa: PLR0913
     did = delivery_id or f"{int(now)}-{uuid.uuid4().hex}"
     item = {
         "delivery_id": did,
+        "task_id": task_id,
+        "user_id": user_id,
+        "transport": "tg",
         "chat_id": chat_id,
         "reply_to_message_id": reply_to_message_id,
         "thread_id": thread_id,

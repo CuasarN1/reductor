@@ -157,6 +157,7 @@ async def test_injection_updates_result_text() -> None:
         f"cron:{env.envelope_id}",
         topic_id=None,
         transport="tg",
+        user_id=None,
     )
     assert env.result_text == "Injected response"
     t.deliver.assert_awaited_once()
@@ -174,6 +175,7 @@ async def test_task_result_injection_uses_task_result_label() -> None:
     env = _env(
         origin=Origin.TASK_RESULT,
         envelope_id="abc123",
+        user_id=43,
         needs_injection=True,
         prompt="Task result",
         chat_id=10,
@@ -184,6 +186,7 @@ async def test_task_result_injection_uses_task_result_label() -> None:
         "Task result",
         10,
         "task_result:abc123",
+        user_id=43,
         topic_id=None,
         transport="tg",
     )

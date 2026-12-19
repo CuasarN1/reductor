@@ -1662,25 +1662,29 @@ class TelegramBot:
         set_log_context(operation="task", chat_id=chat_id)
         await self._bus.submit(from_task_result(result))
 
-    async def on_task_question(
+    async def on_task_question(  # noqa: PLR0913
         self,
         task_id: str,
         question: str,
         prompt_preview: str,
         chat_id: int,
         thread_id: int | None = None,
+        user_id: int | None = None,
+        transport: str = "tg",
     ) -> None:
         """Deliver a background task question via the message bus."""
         from ductor_bot.bus.adapters import from_task_question
 
-        if not chat_id:
-            chat_id = self._config.allowed_user_ids[0] if self._config.allowed_user_ids else 0
-        if not chat_id:
-            logger.warning("No chat_id for task question delivery (task=%s)", task_id)
-            return
-        set_log_context(operation="task", chat_id=chat_id)
         await self._bus.submit(
-            from_task_question(task_id, question, prompt_preview, chat_id, topic_id=thread_id)
+            from_task_question(
+                task_id,
+                question,
+                prompt_preview,
+                chat_id,
+                topic_id=thread_id,
+                user_id=user_id,
+                transport=transport,
+            )
         )
 
     async def _handle_webhook_wake(self, chat_id: int, prompt: str) -> str | None:

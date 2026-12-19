@@ -101,19 +101,22 @@ class MultiBotAdapter:
             await bot.on_async_interagent_result(result)
 
     async def on_task_result(self, result: TaskResult) -> None:
-        for bot in self._all:
-            await bot.on_task_result(result)
+        # All transports register on the same bus. Inject exactly once.
+        await self._primary.on_task_result(result)
 
-    async def on_task_question(
+    async def on_task_question(  # noqa: PLR0913
         self,
         task_id: str,
         question: str,
         prompt_preview: str,
         chat_id: int,
         thread_id: int | None = None,
+        user_id: int | None = None,
+        transport: str = "tg",
     ) -> None:
-        for bot in self._all:
-            await bot.on_task_question(task_id, question, prompt_preview, chat_id, thread_id)
+        await self._primary.on_task_question(
+            task_id, question, prompt_preview, chat_id, thread_id, user_id, transport
+        )
 
     def file_roots(self, paths: DuctorPaths) -> list[Path] | None:
         return self._primary.file_roots(paths)

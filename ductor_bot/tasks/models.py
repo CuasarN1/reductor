@@ -153,7 +153,7 @@ class TaskEntry:
             thread_id=d.get("thread_id"),
             priority=normalise_priority(d.get("priority")),
             user_id=d.get("user_id"),
-            transport=d.get("transport", "tg"),
+            transport=d.get("transport") or "",
             model_selection_origin=cast("ModelSelectionOrigin", origin),
             context_window=d.get("context_window"),
             inherit_context=bool(d.get("inherit_context", False)),
@@ -192,3 +192,5 @@ class TaskResult:
     task_folder: str = ""
     original_prompt: str = ""
     thread_id: int | None = None
+    user_id: int | None = None
+    transport: str = ""

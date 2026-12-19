@@ -1443,7 +1443,7 @@ class Orchestrator:
 
         return await _handle_async_ia(self, result, chat_id=chat_id)
 
-    async def inject_prompt(
+    async def inject_prompt(  # noqa: PLR0913
         self,
         prompt: str,
         chat_id: int,
@@ -1451,12 +1451,13 @@ class Orchestrator:
         *,
         topic_id: int | None = None,
         transport: str = "tg",
+        user_id: int | None = None,
     ) -> str:
         """Execute *prompt* in the active session (fulfils ``SessionInjector`` protocol)."""
         from ductor_bot.orchestrator.injection import _inject_prompt
 
         return await _inject_prompt(
-            self, prompt, chat_id, label, topic_id=topic_id, transport=transport
+            self, prompt, chat_id, label, topic_id=topic_id, transport=transport, user_id=user_id
         )
 
     async def shutdown(self) -> None:

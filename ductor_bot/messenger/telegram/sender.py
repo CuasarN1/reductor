@@ -37,6 +37,8 @@ class SendRichOpts(BaseSendOpts):
     reply_markup: InlineKeyboardMarkup | None = None
     thread_id: int | None = None
     raise_network_errors: bool = False
+    user_id: int | None = None
+    task_id: str = ""
 
 
 logger = logging.getLogger(__name__)

@@ -261,6 +261,8 @@ def from_task_result(result: TaskResult) -> Envelope:
     prompt = _build_task_injection_prompt(result) if needs_inject else ""
     return Envelope(
         origin=Origin.TASK_RESULT,
+        user_id=result.user_id,
+        transport=result.transport,
         chat_id=result.chat_id,
         topic_id=result.thread_id,
         prompt=prompt,
@@ -314,17 +316,21 @@ def _build_task_injection_prompt(result: TaskResult) -> str:
     )
 
 
-def from_task_question(
+def from_task_question(  # noqa: PLR0913
     task_id: str,
     question: str,
     prompt_preview: str,
     chat_id: int,
     *,
     topic_id: int | None = None,
+    user_id: int | None = None,
+    transport: str = "tg",
 ) -> Envelope:
     """Convert a task question (worker asks parent agent)."""
     return Envelope(
         origin=Origin.TASK_QUESTION,
+        user_id=user_id,
+        transport=transport,
         chat_id=chat_id,
         topic_id=topic_id,
         prompt=question,

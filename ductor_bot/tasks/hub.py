@@ -39,7 +39,7 @@ _RESUMABLE = frozenset({"done", "failed", "cancelled", "waiting"})
 _MAINTENANCE_INTERVAL = 5 * 3600  # 5 hours
 
 TaskResultCallback = Callable[[TaskResult], Awaitable[None]]
-QuestionHandler = Callable[[str, str, str, int, int | None], Awaitable[None]]
+QuestionHandler = Callable[[str, str, str, int, int | None, int | None, str], Awaitable[None]]
 TaskRouteHandler = Callable[
     [TaskSubmit, SelectedModelTarget | None],
     Awaitable[SelectedModelTarget],
@@ -577,6 +577,8 @@ class TaskHub:
                 entry.prompt_preview,
                 entry.chat_id,
                 entry.thread_id,
+                entry.user_id,
+                entry.transport,
             )
         except Exception:
             logger.exception("Question delivery failed for task %s", entry.task_id)
@@ -880,6 +882,8 @@ class TaskHub:
                         task_folder=str(self._registry.task_folder(entry.task_id)),
                         original_prompt=entry.original_prompt,
                         thread_id=entry.thread_id,
+                        user_id=entry.user_id,
+                        transport=entry.transport,
                     )
                 )
             )
@@ -917,6 +921,8 @@ class TaskHub:
                         model=entry.model,
                         original_prompt=entry.original_prompt,
                         thread_id=entry.thread_id,
+                        user_id=entry.user_id,
+                        transport=entry.transport,
                     )
                 )
             raise
@@ -952,6 +958,8 @@ class TaskHub:
                         error=error_msg,
                         original_prompt=entry.original_prompt,
                         thread_id=entry.thread_id,
+                        user_id=entry.user_id,
+                        transport=entry.transport,
                     )
                 )
 

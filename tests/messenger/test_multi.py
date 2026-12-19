@@ -185,7 +185,7 @@ class TestMultiBotAdapterDelegation:
         fake_tg.on_async_interagent_result.assert_awaited_once_with(result)
         fake_mx.on_async_interagent_result.assert_awaited_once_with(result)
 
-    async def test_on_task_result_fans_out(self) -> None:
+    async def test_on_task_result_once(self) -> None:
         config = _make_config()
         fake_tg = _make_bot()
         fake_mx = _make_bot()
@@ -199,9 +199,9 @@ class TestMultiBotAdapterDelegation:
         result = MagicMock()
         await adapter.on_task_result(result)
         fake_tg.on_task_result.assert_awaited_once_with(result)
-        fake_mx.on_task_result.assert_awaited_once_with(result)
+        fake_mx.on_task_result.assert_not_awaited()
 
-    async def test_on_task_question_fans_out(self) -> None:
+    async def test_on_task_question_once(self) -> None:
         config = _make_config()
         fake_tg = _make_bot()
         fake_mx = _make_bot()
@@ -213,8 +213,10 @@ class TestMultiBotAdapterDelegation:
             adapter = MultiBotAdapter(config)
 
         await adapter.on_task_question("t1", "q?", "preview", 123, 456)
-        fake_tg.on_task_question.assert_awaited_once_with("t1", "q?", "preview", 123, 456)
-        fake_mx.on_task_question.assert_awaited_once_with("t1", "q?", "preview", 123, 456)
+        fake_tg.on_task_question.assert_awaited_once_with(
+            "t1", "q?", "preview", 123, 456, None, "tg"
+        )
+        fake_mx.on_task_question.assert_not_awaited()
 
 
 class TestMultiBotAdapterRun:
