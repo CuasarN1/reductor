@@ -407,7 +407,10 @@ async def switch_model(  # noqa: C901, PLR0911, PLR0912, PLR0915
         except ValueError as exc:
             return str(exc)
         if target.preferred_model:
-            window = await orch.topic_context_window(key, target.provider, target.model)
+            try:
+                window = await orch.topic_context_window(key, target.provider, target.model)
+            except ValueError as exc:
+                return str(exc)
             signature = orch.context_signature(target.provider, target.model, window)
             # This is a local recovery binding, never a global config change.
             await orch._sessions.resolve_session(
@@ -440,6 +443,7 @@ async def switch_model(  # noqa: C901, PLR0911, PLR0912, PLR0915
     if (
         same_model
         and reasoning_effort is None
+        and not (automatic and not active_session and orch._config.model != AUTO_MODEL_SELECTOR)
         and not (
             active_session
             and (
@@ -464,22 +468,20 @@ async def switch_model(  # noqa: C901, PLR0911, PLR0912, PLR0915
 
     if active_session and active_session.provider_models.get(new_provider) != effective_model:
         resume_session_id, resume_message_count = "", 0
+    try:
+        window = await orch.topic_context_window(key, new_provider, effective_model)
+    except ValueError as exc:
+        return str(exc)
+    signature = orch.context_signature(new_provider, effective_model, window)
     if not same_model:
         await orch._process_registry.kill_by_chat_topic(key.chat_id, key.topic_id)
-    if active_session is None:
-        await orch._sessions.resolve_session(
-            key,
-            provider=new_provider,
-            model=effective_model,
-            model_origin="automatic" if automatic else "manual",
-        )
-    else:
-        await orch._sessions.sync_session_target(
-            active_session,
-            provider=new_provider,
-            model=effective_model,
-            model_origin="automatic" if automatic else "manual",
-        )
+    await orch._sessions.resolve_session(
+        key,
+        provider=new_provider,
+        model=effective_model,
+        context_signature=signature,
+        model_origin="automatic" if automatic else "manual",
+    )
 
     if not is_topic:
         # Global config: update only from main chat / DM (not from topics).

@@ -101,9 +101,15 @@ class MessageBus:
     async def submit(self, envelope: Envelope) -> None:
         """Route an envelope: assign ID, acquire lock, inject, deliver."""
         if envelope.origin in {Origin.TASK_RESULT, Origin.TASK_QUESTION}:
-            if envelope.transport not in {"tg", "mx"} or not envelope.chat_id:
+            if (
+                envelope.transport not in ("tg", "mx")
+                or type(envelope.chat_id) is not int
+                or not envelope.chat_id
+            ):
                 logger.warning("Task delivery has no verified destination")
                 return
+            if envelope.user_id is None and envelope.transport == "tg" and envelope.chat_id > 0:
+                envelope.user_id = envelope.chat_id
             if type(envelope.user_id) is not int or envelope.user_id <= 0:
                 # A legacy result may still be delivered to its recorded chat,
                 # but it cannot authorize a new CLI turn.

@@ -150,7 +150,9 @@ class CLIService:
         self._config = config
         self._models = models
         self._available_providers = available_providers
-        self.inventory_denial: Callable[[str, str, str, int | None, str], str | None] | None = None
+        self.inventory_denial: (
+            Callable[[str, str, str, int | None, str, str], str | None] | None
+        ) = None
         self._process_registry = process_registry
 
     def update_available_providers(self, providers: frozenset[str]) -> None:
@@ -196,7 +198,7 @@ class CLIService:
 
     async def execute(self, request: AgentRequest) -> AgentResponse:
         """Execute a CLI call."""
-        if denial := self._policy_denial(request):
+        if denial := self.dispatch_denial(request):
             return AgentResponse(result=denial, is_error=True)
 
         cli = self._make_cli(request)
@@ -241,6 +243,7 @@ class CLIService:
                 request.reasoning_effort_override or self._config.reasoning_effort,
                 None,
                 "",
+                "",
             )
         ):
             return AgentResponse(result=reason, is_error=True)
@@ -272,7 +275,7 @@ class CLIService:
         on_compact_boundary: Callable[[], Awaitable[None]] | None = None,
     ) -> AgentResponse:
         """Dispatch once. A disconnect cannot prove that no work started."""
-        if denial := self._policy_denial(request):
+        if denial := self.dispatch_denial(request):
             return AgentResponse(result=denial, is_error=True)
 
         cli = self._make_cli(request)
@@ -445,7 +448,12 @@ class CLIService:
             )
         )
 
-    def _policy_denial(self, request: AgentRequest) -> str | None:
+    def validate_dispatch(self, request: AgentRequest) -> None:
+        """Check queued work before committing its running state."""
+        if reason := self.dispatch_denial(request):
+            raise ValueError(reason)
+
+    def dispatch_denial(self, request: AgentRequest) -> str | None:
         """Return model-policy denial text for this request, if any."""
         provider, model = self.resolve_provider(request)
         if self.inventory_denial and (
@@ -455,6 +463,7 @@ class CLIService:
                 request.reasoning_effort_override or self._config.reasoning_effort,
                 request.context_window_override,
                 request.context_signature,
+                request.preferred_model if not request.resume_session else "",
             )
         ):
             return reason

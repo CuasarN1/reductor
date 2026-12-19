@@ -161,6 +161,7 @@ class TestDefaultModelForProvider:
     def test_codex_with_cache_default(self) -> None:
         model = MagicMock()
         model.is_default = True
+        model.hidden = False
         model.id = "o4-mini"
         cache = MagicMock()
         cache.models = [model]

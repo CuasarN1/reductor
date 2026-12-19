@@ -8,6 +8,7 @@ Note: task *results* are injected via the MessageBus (see ``bus.adapters``).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from typing import TYPE_CHECKING
@@ -298,8 +299,11 @@ async def handle_interagent_message(
 
     try:
         response = await orch._cli_service.execute(request)
+    except asyncio.CancelledError:
+        orch._named_sessions.release(ns)
+        raise
     except Exception:
-        ns.status = "idle"
+        orch._named_sessions.release(ns)
         logger.warning("Inter-agent message handling failed (from=%s)", sender)
         return (
             f"Error processing inter-agent message from '{sender}'",
@@ -310,7 +314,7 @@ async def handle_interagent_message(
     # Free-form error text cannot establish that the agent did no work.
     # Preserve the ID and let the next explicit follow-up resolve its target.
     if response and response.is_error:
-        ns.status = "idle"
+        orch._named_sessions.release(ns)
         if denial := orch._providers.inventory_denial(ns.provider, ns.model):
             return denial, ns.name, provider_switch_notice
 
@@ -319,7 +323,7 @@ async def handle_interagent_message(
             chat_id, ns.name, response.session_id, status="idle"
         )
     else:
-        ns.status = "idle"
+        orch._named_sessions.release(ns)
     return (response.result if response else ""), ns.name, provider_switch_notice
 
 

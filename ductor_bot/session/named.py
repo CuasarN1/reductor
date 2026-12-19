@@ -225,6 +225,8 @@ class NamedSessionRegistry:
         reasoning_effort: str = "",
         preferred_model: str = "",
         user_id: int | None = None,
+        context_window: int | None = None,
+        context_signature: str = "",
     ) -> NamedSession:
         """Create a new named session. Raises ValueError if limit exceeded."""
         active = self.active_names(chat_id)
@@ -246,6 +248,8 @@ class NamedSessionRegistry:
             reasoning_effort=reasoning_effort,
             preferred_model=preferred_model,
             user_id=user_id,
+            context_window=context_window,
+            context_signature=context_signature,
         )
         self._sessions[(chat_id, name)] = session
         self._persist()

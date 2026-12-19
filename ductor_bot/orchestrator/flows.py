@@ -338,30 +338,6 @@ def _is_sigkill(response: AgentResponse) -> bool:
     return response.is_error and response.returncode == -getattr(signal, "SIGKILL", 9)
 
 
-_INVALID_SESSION_MARKERS = (
-    "invalid session",
-    "session not found",
-    # #81: Claude CLI after a version bump / cache clear emits this phrasing
-    # for resumed sessions whose cached session_id has expired. Keeping all
-    # known phrasings here lets foreground + inter-agent paths share detection.
-    "no conversation found",
-    "no rollout found",
-    "thread/resume failed",
-)
-
-
-def _is_invalid_session(response: AgentResponse) -> bool:
-    """Recognize common error messages for guidance only.
-
-    Happens when sessions created on host are resumed inside Docker
-    (or vice-versa) because working directories differ.
-    """
-    if not response.is_error:
-        return False
-    lower = (response.result or "").lower()
-    return any(marker in lower for marker in _INVALID_SESSION_MARKERS)
-
-
 def _request_target(orch: Orchestrator, request: AgentRequest) -> tuple[str, str]:
     """Return the effective model/provider target of a prepared request."""
     model_name = request.model_override or orch._config.model
@@ -914,6 +890,7 @@ async def heartbeat_flow(
         provider_override=current.target.provider,
         reasoning_effort_override=current.target.reasoning_effort,
         context_window_override=current.window,
+        context_signature=current.signature,
         model_selection_origin="infrastructure",
         chat_id=key.chat_id,
         topic_id=key.topic_id,

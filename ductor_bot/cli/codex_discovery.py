@@ -74,6 +74,7 @@ async def discover_codex_models(*, deadline: float = DISCOVERY_TIMEOUT) -> list[
         process = await asyncio.create_subprocess_exec(
             codex_path,
             "app-server",
+            limit=4 * 1024 * 1024,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
@@ -86,7 +87,7 @@ async def discover_codex_models(*, deadline: float = DISCOVERY_TIMEOUT) -> list[
 
         async with asyncio.timeout(deadline):
             models = await _conversation(process.stdout, process.stdin)
-    except (ValueError, UnicodeError):
+    except ValueError:
         return []
     except TimeoutError:
         logger.warning("Codex discovery timeout after %.0fs", deadline)

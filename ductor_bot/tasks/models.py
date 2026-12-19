@@ -197,3 +197,4 @@ class TaskResult:
     thread_id: int | None = None
     user_id: int | None = None
     transport: str = ""
+    allow_injection: bool = True

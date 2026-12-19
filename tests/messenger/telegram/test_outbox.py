@@ -17,11 +17,21 @@ async def test_drain_once_sends_and_removes_item(tmp_path: Path) -> None:
     sent.message_id = 42
     bot.send_message = AsyncMock(return_value=sent)
 
-    delivery_id = enqueue_text(tmp_path, chat_id=1, text="hello")
+    delivery_id = enqueue_text(
+        tmp_path, chat_id=-1, text="hello", user_id=43, task_id="link", thread_id=22
+    )
 
     assert delivery_id is not None
     assert (tmp_path / f"{delivery_id}.json").exists()
 
+    record = json.loads((tmp_path / f"{delivery_id}.json").read_text())
+    assert (
+        record["transport"],
+        record["chat_id"],
+        record["thread_id"],
+        record["user_id"],
+        record["task_id"],
+    ) == ("tg", -1, 22, 43, "link")
     sent_count = await drain_once(bot, tmp_path)
 
     assert sent_count == 1
@@ -37,7 +47,9 @@ async def test_drain_once_keeps_item_after_network_error(tmp_path: Path) -> None
         side_effect=TelegramNetworkError(MagicMock(), "proxy unavailable"),
     )
 
-    delivery_id = enqueue_text(tmp_path, chat_id=1, text="hello")
+    delivery_id = enqueue_text(
+        tmp_path, chat_id=-1, text="hello", user_id=43, task_id="link", thread_id=22
+    )
 
     assert delivery_id is not None
     path = tmp_path / f"{delivery_id}.json"

@@ -813,40 +813,23 @@ async def test_normal_abort_on_new_session_returns_empty(orch: Orchestrator) -> 
     assert result.text == ""
 
 
-def test_is_invalid_session_matches_no_conversation_found() -> None:
-    """#81: Claude CLI post-update error 'No conversation found with session ID'
-    must be detected as a stale session so recovery/retry can kick in.
-
-    Regression for the marker extension in ``_INVALID_SESSION_MARKERS``."""
-    from ductor_bot.orchestrator.flows import _is_invalid_session
-
-    response = AgentResponse(
-        result="No conversation found with session ID: abc123",
-        is_error=True,
-    )
-    assert _is_invalid_session(response) is True
-
-
-def test_is_invalid_session_case_insensitive() -> None:
-    """#81 defensive: marker match is lowercase-normalized."""
-    from ductor_bot.orchestrator.flows import _is_invalid_session
-
-    response = AgentResponse(
-        result="NO CONVERSATION FOUND with session ID: XYZ",
-        is_error=True,
-    )
-    assert _is_invalid_session(response) is True
-
-
-def test_is_invalid_session_matches_codex_resume_rollout_error() -> None:
-    """Codex can report stale resume state as a missing rollout/thread resume failure."""
-    from ductor_bot.orchestrator.flows import _is_invalid_session
-
-    response = AgentResponse(
-        result="Error: thread/resume failed: no rollout found for thread id abc",
-        is_error=True,
-    )
-    assert _is_invalid_session(response) is True
+@pytest.mark.parametrize(
+    "detail",
+    [
+        "No conversation found with session ID: abc123",
+        "NO CONVERSATION FOUND with session ID: XYZ",
+        "Error: thread/resume failed: no rollout found for thread id abc",
+    ],
+)
+async def test_error_text_cannot_authorize_replay(orch: Orchestrator, detail: str) -> None:
+    key = SessionKey.telegram(1)
+    session, _ = await orch._sessions.resolve_session(key, provider="claude", model="opus")
+    session.session_id = "existing"
+    await orch._sessions.update_session(session)
+    orch._cli_service.execute = AsyncMock(return_value=AgentResponse(result=detail, is_error=True))
+    await normal(orch, key, "continue")
+    orch._cli_service.execute.assert_awaited_once()
+    assert (await orch._sessions.get_active(key)).session_id == "existing"
 
 
 def test_finish_normal_substitutes_empty_success_with_fallback() -> None:

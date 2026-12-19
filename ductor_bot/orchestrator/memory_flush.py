@@ -52,6 +52,7 @@ class SilentTarget:
     target: SelectedModelTarget
     session_id: str | None
     window: int | None = None
+    signature: str = ""
 
 
 class MemoryFlusher:
@@ -164,6 +165,7 @@ class MemoryFlusher:
                     provider_override=current.target.provider,
                     reasoning_effort_override=current.target.reasoning_effort,
                     context_window_override=current.window,
+                    context_signature=current.signature,
                     user_id=key.user_id,
                     model_selection_origin="infrastructure",
                     chat_id=key.chat_id,
@@ -210,6 +212,7 @@ class MemoryFlusher:
                     provider_override=current.target.provider,
                     reasoning_effort_override=current.target.reasoning_effort,
                     context_window_override=current.window,
+                    context_signature=current.signature,
                     user_id=key.user_id,
                     model_selection_origin="infrastructure",
                     chat_id=key.chat_id,

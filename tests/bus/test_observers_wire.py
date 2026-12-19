@@ -76,7 +76,7 @@ class TestWireToBus:
         bus = MessageBus()
         wake = AsyncMock()
         mgr.wire_to_bus(bus, wake_handler=wake)
-        mgr.webhook.set_wake_handler.assert_called_once_with(wake)
+        mgr.webhook.set_wake_handler.assert_called_once_with(wake, targets=None)
 
     def test_wake_handler_not_set_when_none(self) -> None:
         mgr = _make_observers()

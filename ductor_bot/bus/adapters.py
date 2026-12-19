@@ -257,7 +257,7 @@ def from_task_result(result: TaskResult) -> Envelope:
     done/failed: acquire lock, inject into parent session.
     cancelled/timeout: unicast notification only (no injection).
     """
-    needs_inject = result.status in ("done", "failed")
+    needs_inject = result.allow_injection and result.status in ("done", "failed")
     prompt = _build_task_injection_prompt(result) if needs_inject else ""
     return Envelope(
         origin=Origin.TASK_RESULT,

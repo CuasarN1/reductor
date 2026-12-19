@@ -835,8 +835,20 @@ saved session or legacy concrete model stays preferred while available.
 `/model provider-default` explicitly returns a session to automatic selection.
 
 Only a recent, complete discovery for an authenticated provider can establish
-absence. Codex uses the app server model list. Gemini uses the CLI's exported
-valid model set. The Claude aliases and Antigravity settings provide no complete
+absence. Codex requires a successful app-server initialization, a recognized
+account from `account/read` and a complete `model/list` response to a request
+with `includeHidden`. A hidden ID can preserve an explicit pin. Automatic choices
+exclude hidden IDs. All three exchanges use the same local process. No account
+details are stored. Older CLI builds that cannot return this evidence, partial
+pages and ambiguous model IDs cannot authorize replacement. Account changes
+outside the bot may remain undetected until the next successful refresh.
+
+Gemini requires a versioned package whose declared binary resolves to the
+active executable and an unambiguous valid model set from its own bundle or
+private core module. This establishes local CLI support only. Wrappers and
+unresolved layouts cannot establish absence. Discovery cannot prove that a
+container's CLI matches the host, so Docker deployments require explicit pins.
+The Claude aliases and Antigravity settings provide no complete
 inventory, so these providers cannot establish retirement. A failed refresh,
 a disk cache, CLI error text, authorization failure or quota error cannot
 trigger a replacement. An existing concrete binding can still be attempted
@@ -856,13 +868,31 @@ and invalidation of an incompatible CLI session ID are saved together. A fresh
 conversation can use its existing scoped memory. CLI history remains on disk.
 A returning preferred ID also starts a fresh conversation when changing models.
 A replacement produces a log notice, deduplicated across repeated runs. Chat
-also reports the transition. A CLI failure never triggers a model-switch retry.
+also reports the transition. Returning to an older release preserves the active
+model and CLI identity. A subsequent write by that release can drop the extra
+preference and history fields.
+
+The launcher rechecks current effort and context metadata before execution.
+The chosen model, effort and context take precedence over additional CLI flags
+and profile overrides. Independent flags are retained. The CLI runs once.
+A disconnect, SIGKILL or free-form CLI error cannot authorize replay.
 
 Heartbeat and file-based memory compaction can run on a verified substitute
 without changing the active conversation. A flush that needs the old conversation
 waits for compatible history. Interrupted background sessions require a new
 follow-up after the operator verifies prior effects. Task continuation without
-a compatible session requires recorded progress in the task's `TASKMEMORY.md`.
+a compatible session requires a single nonempty `## Progress` section in that
+task's `TASKMEMORY.md`. Record completed actions and the next safe step directly
+under that heading. The next heading ends the checkpoint. A missing, ambiguous
+or template-only section leaves the earlier result and question intact.
+
+Task results and questions carry the recorded transport, chat, topic, task ID
+and actor. Only a structured actor or a Telegram private-chat identity can
+authorize another parent turn or a resume. A Matrix room ID cannot identify
+a user. With only a known room or group, delivery is limited to notification.
+Unknown destinations never broadcast. Webhook wake uses the primary transport's
+configured Telegram users or Matrix rooms and the current conversation binding.
+Job overrides apply to standalone cron tasks.
 
 The stateless router resolves its model independently for each classification.
 It checks `router.candidates` in order, then an explicit legacy `router.model` pin, then

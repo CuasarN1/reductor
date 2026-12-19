@@ -465,6 +465,7 @@ class TestHandleAsyncInteragentResult:
 
         sd = SessionData(12345, session_id="active-session-999")
         orch_ia._sessions.get_active = AsyncMock(return_value=sd)
+        orch_ia._sessions.resolve_session = AsyncMock(return_value=(sd, False))
         orch_ia._sessions.update_session = AsyncMock()
         orch_ia._cli_service.execute = AsyncMock(
             return_value=AgentResponse(result="done", session_id="active-session-999"),

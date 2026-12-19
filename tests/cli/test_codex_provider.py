@@ -1532,3 +1532,45 @@ def test_resume_carries_the_bound_effort(monkeypatch: pytest.MonkeyPatch) -> Non
     cmd = cli._build_command("continue", resume_session="session")
     assert cmd.count("model_reasoning_effort=low") == 1
     assert cmd[-3:] == ["--", "session", "-"]
+
+
+@pytest.mark.parametrize("resume", [None, "session-id"])
+def test_extra_flags_cannot_change_codex_binding(
+    monkeypatch: pytest.MonkeyPatch, resume: str | None
+) -> None:
+    flags = [
+        "--model",
+        "bad",
+        "-mbad",
+        "--model=bad",
+        "-m=bad",
+        "--profile=bad",
+        "--config",
+        "model=bad",
+        "-cmodel=bad",
+        "--config=model_reasoning_effort=bad",
+        "-c",
+        "model_context_window=1",
+        "--json-test",
+        "-c",
+        "model_verbosity=low",
+    ]
+    cli = _make_cli(
+        monkeypatch,
+        model="gpt-approved",
+        reasoning_effort="medium",
+        context_window=100000,
+        cli_parameters=flags,
+    )
+    cmd = cli._build_command("check", resume)
+    assert "bad" not in " ".join(cmd)
+    assert cmd.count("--model") == 1
+    assert cmd[cmd.index("--model") + 1] == "gpt-approved"
+    assert [value for value in cmd if value.startswith("model_reasoning_effort=")] == [
+        "model_reasoning_effort=medium"
+    ]
+    assert [value for value in cmd if value.startswith("model_context_window=")] == [
+        "model_context_window=100000"
+    ]
+    assert "--json-test" in cmd
+    assert "model_verbosity=low" in cmd

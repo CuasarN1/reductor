@@ -129,6 +129,8 @@ async def drain_once(
             thread_id=item.get("thread_id"),
             allowed_roots=allowed_roots,
             raise_network_errors=True,
+            user_id=item.get("user_id"),
+            task_id=item.get("task_id", ""),
         )
 
         try:

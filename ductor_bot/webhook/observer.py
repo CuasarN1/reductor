@@ -55,6 +55,7 @@ class WebhookObserver(BaseTaskObserver):
         self._server: WebhookServer | None = None
         self._on_result: WebhookResultCallback | None = None
         self._handle_wake: WakeHandler | None = None
+        self._wake_targets: Callable[[], list[int]] | None = None
         self._running = False
         self._watcher = FileWatcher(
             paths.webhooks_path,
@@ -65,9 +66,12 @@ class WebhookObserver(BaseTaskObserver):
         """Set callback for delivering webhook results to Telegram."""
         self._on_result = handler
 
-    def set_wake_handler(self, handler: WakeHandler) -> None:
+    def set_wake_handler(
+        self, handler: WakeHandler, *, targets: Callable[[], list[int]] | None = None
+    ) -> None:
         """Set the function that executes a wake turn (orchestrator.handle_webhook_wake)."""
         self._handle_wake = handler
+        self._wake_targets = targets
 
     async def start(self) -> None:
         """Start the webhook server and file watcher."""
@@ -215,7 +219,8 @@ class WebhookObserver(BaseTaskObserver):
             )
 
         results: list[str] = []
-        for chat_id in self._config.allowed_user_ids:
+        targets = self._wake_targets() if self._wake_targets else self._config.allowed_user_ids
+        for chat_id in dict.fromkeys(targets):
             try:
                 text = await self._handle_wake(chat_id, prompt)
                 if text:

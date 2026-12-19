@@ -1249,6 +1249,23 @@ class MatrixBot:
             )
         )
 
+    async def _handle_webhook_wake(self, chat_id: int, prompt: str) -> str | None:
+        """Wake only the mapped Matrix room on a Matrix primary."""
+        from ductor_bot.bus.adapters import from_webhook_wake
+        from ductor_bot.bus.envelope import LockMode
+
+        if self._orchestrator is None:
+            return None
+        key = SessionKey.matrix(chat_id)
+        async with self._lock_pool.get(key.lock_key):
+            result = await self._orchestrator.handle_message(key, prompt, allow_recovery=False)
+        env = from_webhook_wake(chat_id, prompt)
+        env.transport = key.transport
+        env.lock_mode = LockMode.NONE
+        env.result_text = result.text
+        await self._bus.submit(env)
+        return result.text
+
     async def on_task_result(self, result: TaskResult) -> None:
         from ductor_bot.bus.adapters import from_task_result
 

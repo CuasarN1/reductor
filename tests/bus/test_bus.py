@@ -357,3 +357,29 @@ async def test_audit_hook_failure_does_not_prevent_delivery(
 
     assert "Audit hook failed" in caplog.text
     t.deliver.assert_awaited_once()
+
+
+async def test_uncertain_task_actor_cannot_trigger_parent_turn_or_broadcast() -> None:
+    bus = MessageBus()
+    tg = _mock_transport()
+    mx = _mock_transport("mx")
+    bus.register_transport(tg)
+    bus.register_transport(mx)
+    injector = AsyncMock()
+    bus.set_injector(injector)
+    for transport in ("mx", ""):
+        await bus.submit(
+            _env(
+                origin=Origin.TASK_RESULT,
+                chat_id=123,
+                transport=transport,
+                needs_injection=True,
+                prompt="from user 43",
+            )
+        )
+    injector.inject_prompt.assert_not_awaited()
+    tg.deliver.assert_not_awaited()
+    mx.deliver.assert_awaited_once()
+    assert not mx.deliver.await_args.args[0].needs_injection
+    tg.deliver_broadcast.assert_not_awaited()
+    mx.deliver_broadcast.assert_not_awaited()

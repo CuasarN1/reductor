@@ -78,6 +78,7 @@ class _FakeTaskResult:
     task_folder: str = "/tmp/tasks/t1"
     original_prompt: str = "find info about X"
     user_id: int = 43
+    allow_injection: bool = True
     transport: str = "tg"
     thread_id: int | None = None
 

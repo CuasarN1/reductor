@@ -357,7 +357,7 @@ class Orchestrator:
             cache = self._providers.codex_cache
             try:
                 window = resolve_context_window(
-                    choice, cache.get_model(target.model) if cache else None
+                    choice, cache.get_model(target.model) if cache and cache.verified else None
                 )
             except ValueError:
                 return None
@@ -365,7 +365,12 @@ class Orchestrator:
             signature = self.context_signature("codex", target.model, window)
             if previous and not signature.endswith(":unknown") and previous != signature:
                 compatible = False
-        return SilentTarget(target, current.session_id if compatible else None, window)
+        return SilentTarget(
+            target,
+            current.session_id if compatible else None,
+            window,
+            self.context_signature(target.provider, target.model, window),
+        )
 
     async def context_choice(self, key: SessionKey) -> str:
         if key.transport != "tg":
@@ -1137,9 +1142,10 @@ class Orchestrator:
         bus: MessageBus,
         *,
         wake_handler: Callable[[int, str], Awaitable[str | None]] | None = None,
+        wake_targets: Callable[[], list[int]] | None = None,
     ) -> None:
         """Wire all observer result callbacks to the message bus."""
-        self._observers.wire_to_bus(bus, wake_handler=wake_handler)
+        self._observers.wire_to_bus(bus, wake_handler=wake_handler, wake_targets=wake_targets)
         bus.set_injector(self)
         self._lock_pool = bus.lock_pool
         # Share the bus lock pool with MemoryFlusher so silent flush / compact
@@ -1226,12 +1232,10 @@ class Orchestrator:
             reasoning_effort=selected.reasoning_effort or "",
             preferred_model=selected.preferred_model,
             user_id=request.user_id,
-        )
-        self._named_sessions.set_context_window(
-            chat_id,
-            ns.name,
-            context_window,
-            self.context_signature(selected.provider, selected.model, context_window),
+            context_window=context_window,
+            context_signature=self.context_signature(
+                selected.provider, selected.model, context_window
+            ),
         )
         sub = BackgroundSubmit(
             chat_id=chat_id,
@@ -1249,7 +1253,11 @@ class Orchestrator:
             model_override=selected.model,
             preferred_model=selected.preferred_model,
         )
-        task_id = self._observers.background.submit(sub, None)
+        try:
+            task_id = self._observers.background.submit(sub, None)
+        except Exception:
+            self._named_sessions.release(ns)
+            raise
         return task_id, ns.name
 
     async def submit_named_followup_bg(  # noqa: PLR0913

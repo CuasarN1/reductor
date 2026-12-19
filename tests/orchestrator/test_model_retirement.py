@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -13,18 +15,23 @@ from ductor_bot.cli.codex_cache import CodexModelCache
 from ductor_bot.cli.codex_discovery import CodexModelInfo, _parse_response
 from ductor_bot.cli.gemini_cache import GeminiModelCache
 from ductor_bot.cli.param_resolver import TaskOverrides
-from ductor_bot.cli.types import AgentResponse
+from ductor_bot.cli.stream_events import ToolUseEvent
+from ductor_bot.cli.types import AgentResponse, CLIResponse
 from ductor_bot.config import ModelPolicyConfig, ModelPolicyRule
 from ductor_bot.cron.execution import OneShotExecutionResult
 from ductor_bot.cron.manager import CronJob
 from ductor_bot.cron.observer import CronObserver
+from ductor_bot.messenger.telegram.app import TelegramBot
 from ductor_bot.model_policy import SelectedModelTarget
 from ductor_bot.orchestrator.core import NamedSessionRequest, Orchestrator
 from ductor_bot.orchestrator.flows import named_session_flow, named_session_streaming, normal
+from ductor_bot.orchestrator.injection import _inject_prompt
 from ductor_bot.session import SessionKey
 from ductor_bot.session.named import NamedSessionRegistry
+from ductor_bot.tasks.registry import TaskRegistry
 from ductor_bot.webhook.models import WebhookEntry
 from ductor_bot.webhook.observer import WebhookObserver
+from tests.orchestrator.test_legacy_task_binding import _cache, _setup, _submit
 
 OLD = "gpt-5.6-sol"
 NEW = "gpt-6-luna"
@@ -67,6 +74,19 @@ async def test_monitor_uses_live_target_without_rewriting_config(
     name = "codex-usage-limit-monitor"
     (orch.paths.cron_tasks_dir / name).mkdir(parents=True, exist_ok=True)
     pin = OLD if explicit else None
+    orch.config.model_policy = ModelPolicyConfig(
+        enabled=True,
+        default=ModelPolicyRule(allowed_models=[OLD, NEW], allowed_reasoning_efforts=["medium"]),
+    )
+    orch._observers.codex_cache_obs.get_cache.return_value = _inventory(
+        replace(_model(NEW, default=True, efforts=("high", "medium")), default_effort="high")
+    )
+    orch.config.cli_parameters.codex = [
+        "--model=bad",
+        "--config",
+        "model_reasoning_effort=bad",
+        "--preserve",
+    ]
     cache = orch._observers.codex_cache
     assert cache is not None
     cron = CronObserver(orch.paths, orch._cron_manager, config=orch.config, codex_cache=cache)
@@ -82,7 +102,13 @@ async def test_monitor_uses_live_target_without_rewriting_config(
             task_folder=name,
             agent_instruction="private-input",
             model=pin,
-            cli_parameters=["--json-test"],
+            cli_parameters=[
+                "--json-test",
+                "-m",
+                "bad",
+                "-cmodel=bad",
+                "--config=model_reasoning_effort=bad",
+            ],
         )
     )
     orch._webhook_manager.add_hook(
@@ -94,7 +120,13 @@ async def test_monitor_uses_live_target_without_rewriting_config(
             prompt_template="{{value}}",
             task_folder=name,
             model=pin,
-            cli_parameters=["--json-test"],
+            cli_parameters=[
+                "--json-test",
+                "-m",
+                "bad",
+                "-cmodel=bad",
+                "--config=model_reasoning_effort=bad",
+            ],
         )
     )
     result = OneShotExecutionResult("success", "ok", b"", b"", 0, False)
@@ -113,7 +145,9 @@ async def test_monitor_uses_live_target_without_rewriting_config(
     for call in run.await_args_list:
         cmd = call.args[0].cmd
         assert cmd[cmd.index("--model") + 1] == NEW
-        assert "model_reasoning_effort=low" in cmd
+        assert "bad" not in " ".join(cmd)
+        assert "model_reasoning_effort=medium" in cmd
+        assert "--preserve" in cmd
         assert "--json-test" in cmd
     assert orch._cron_manager.get_job(name).model == pin
     assert orch._webhook_manager.get_hook(name).model == pin
@@ -435,3 +469,319 @@ async def test_deferred_replacement_requires_live_inventory_at_launch(
     retired._observers.codex_cache_obs.get_cache.return_value = None
     with pytest.raises(ValueError, match="/model"):
         routed.bind()
+
+
+async def _seed_history(o, key=KEY, model=OLD):
+    s, _ = await o._sessions.resolve_session(
+        key, provider="codex", model=model, model_origin="legacy"
+    )
+    s.session_id = "original"
+    s.applied_context_effective["codex"] = model + ":100000"
+    await o._sessions.update_session(s)
+    return s
+
+
+async def test_injection_retains_context_for_next_turn(retired):
+    o = retired
+    k = SessionKey.telegram(42)
+    await _seed_history(o, k)
+    o._cli_service.execute.side_effect = [
+        AgentResponse("done", session_id="injected"),
+        AgentResponse("ok", session_id="next"),
+    ]
+    await _inject_prompt(o, "task result", 42, "task_result:x")
+    s = await o._sessions.get_active(k)
+    assert (s.model, s.session_id, s.preferred_model) == (NEW, "injected", OLD)
+    await o.handle_message(k, "continue")
+    assert o._cli_service.execute.await_args.args[0].resume_session == "injected"
+
+
+@pytest.mark.parametrize("streaming", [True, False])
+async def test_named_spawn_error(retired, streaming):
+    o = retired
+    ns = o.named_sessions.create(KEY.chat_id, "codex", OLD, "init", user_id=KEY.user_id)
+    o.named_sessions.update_after_response(KEY.chat_id, ns.name, "original")
+    execute = o._cli_service.execute_streaming if streaming else o._cli_service.execute
+    handle = o.handle_message_streaming if streaming else o.handle_message
+    execute.side_effect = FileNotFoundError("missing binary")
+    await handle(KEY, "@" + ns.name + " next")
+    saved = NamedSessionRegistry(o.paths.named_sessions_path).get(KEY.chat_id, ns.name)
+    assert saved.status == "idle"
+    execute.side_effect = None
+    execute.return_value = AgentResponse("ok")
+    await handle(KEY, "@" + ns.name + " next")
+    assert execute.await_count == 2
+
+
+async def test_no_context_compatible_model_keeps_original_binding(retired: Orchestrator) -> None:
+    await _seed_history(retired)
+    await retired._sessions.set_context_choice(KEY, "max")
+    retired._providers._codex_cache_fn = lambda: _inventory(
+        replace(_model(NEW, default=True), context_window=None)
+    )
+    await retired.handle_message(KEY, "next")
+    retired._cli_service.execute.assert_not_awaited()
+    after = await retired._sessions.get_active(KEY)
+    assert (after.model, after.session_id) == (OLD, "original")
+    assert await retired.context_choice(KEY) == "max"
+
+
+async def test_restoration_replay(workspace):
+    paths, cfg = workspace
+    cfg.model = OLD
+    cfg.provider = "codex"
+    o = Orchestrator(cfg, paths)
+    o._providers._available_providers = frozenset({"codex"})
+    o._cli_service.update_available_providers(frozenset({"codex"}))
+    o._providers._codex_cache_fn = lambda: _inventory(_model(NEW), _model(OLD))
+    s, _ = await o._sessions.resolve_session(KEY, provider="codex", model=NEW, preferred_model=OLD)
+    s.session_id = "fallback"
+    await o._sessions.update_session(s)
+
+    async def stream(**_kw):
+        yield ToolUseEvent(type="tool_use", tool_name="mock-action")
+        raise OSError("disconnect")
+
+    with patch("ductor_bot.cli.service.create_cli") as factory:
+        factory.return_value.send_streaming = stream
+        factory.return_value.send = AsyncMock(return_value=CLIResponse(result="duplicate"))
+        await o.handle_message_streaming(KEY, "action")
+        assert factory.call_args.args[0].model == OLD
+        factory.return_value.send.assert_not_awaited()
+
+
+@pytest.mark.parametrize("direct", [False, True])
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        "",
+        "\n## Original request\nDo work",
+        "\n  ## Other\nNext item",
+        "\n## Progress\nAmbiguous",
+        "\nwork",
+        "\nOriginal request: work",
+    ],
+)
+async def test_no_checkpoint(workspace, tmp_path, direct, suffix):
+    _o, h, r, cli = _setup(workspace, tmp_path, _cache(NEW))
+    e = r.create(_submit(), "codex", OLD)
+    r.update_status(
+        e.task_id,
+        "running",
+        session_id="prior",
+        result_preview="partial",
+        last_question="pending",
+        num_turns=3,
+    )
+    with r.taskmemory_path(e.task_id).open("a") as out:
+        out.write(suffix)
+    h._registry = r = TaskRegistry(tmp_path / "tasks.json", tmp_path / "tasks")
+    before = r.get(e.task_id).to_dict()
+    assert before["status"] == "failed"
+    cli.execute.assert_not_awaited()
+    if direct:
+        h.resume(e.task_id, "continue")
+        await h._in_flight[e.task_id].asyncio_task
+        assert "TASKMEMORY" in r.get(e.task_id).error
+    else:
+        with pytest.raises(ValueError, match="TASKMEMORY"):
+            await h.resume_routed(e.task_id, "continue")
+    cli.execute.assert_not_awaited()
+    assert r.get(e.task_id).to_dict() == before
+
+
+@pytest.mark.parametrize("change", ["effort", "context", "unverified", "returned"])
+async def test_stale_generation(workspace, tmp_path, change):
+    o, h, r, _cli = _setup(workspace, tmp_path, _cache(NEW))
+    o.config.model = OLD
+    h._cli_service = o._cli_service
+    o._cli_service.update_available_providers(frozenset({"codex"}))
+    with patch("ductor_bot.cli.service.create_cli") as factory:
+        factory.return_value.send = AsyncMock(return_value=CLIResponse(result="ok"))
+        tid = await h.submit_routed(_submit())
+        changed = {
+            "effort": _inventory(_model(NEW, efforts=("high",))),
+            "context": _inventory(_model(NEW)),
+            "unverified": None,
+            "returned": _inventory(_model(OLD), _model(NEW)),
+        }[change]
+        o._providers._codex_cache_fn = lambda: changed
+        await h._in_flight[tid].asyncio_task
+        factory.assert_not_called()
+        assert r.get(tid).status == "failed"
+
+
+@pytest.mark.parametrize("transport", ["tg", "mx"])
+async def test_task_delivery_identity(workspace, tmp_path, transport):
+    from ductor_bot.bus.bus import MessageBus
+    from ductor_bot.messenger.matrix.bot import MatrixBot
+
+    o, h, _r, cli = _setup(workspace, tmp_path, _cache(NEW))
+    o.config.model = OLD
+    o._providers._codex_cache_fn = lambda: _inventory(
+        _model(NEW, default=True), _model("gpt-approved")
+    )
+    policy = ModelPolicyConfig(
+        enabled=True, users={"43": ModelPolicyRule(allowed_models=[OLD, "gpt-approved"])}
+    )
+    o.config.model_policy = policy
+    o._cli_service.update_model_policy(policy)
+    o._cli_service.update_available_providers(frozenset({"codex"}))
+    b = MessageBus()
+    b.set_injector(o)
+    bot = MagicMock(_bus=b)
+    handler = TelegramBot.on_task_result if transport == "tg" else MatrixBot.on_task_result
+    h.set_result_handler("main", lambda result: handler(bot, result))
+    k = SessionKey(transport=transport, chat_id=-400, user_id=43, topic_id=22)
+    await _seed_history(o, k)
+    sub = replace(_submit(), chat_id=-400, thread_id=22, user_id=43, transport=transport)
+    with patch("ductor_bot.cli.service.create_cli") as factory:
+        factory.return_value.send = AsyncMock(
+            return_value=CLIResponse(result="ok", session_id="injected")
+        )
+        task = await h.submit_routed(sub)
+        await h._in_flight[task].asyncio_task
+        assert cli.execute.await_args.args[0].model_override == "gpt-approved"
+        factory.return_value.send.assert_awaited_once()
+        actual = factory.call_args.args[0]
+        assert (actual.model, actual.user_id, actual.transport) == ("gpt-approved", 43, transport)
+
+
+async def test_heartbeat_flush(retired):
+    from ductor_bot.config import MemoryCompactionConfig, MemoryFlushConfig
+    from ductor_bot.orchestrator.flows import heartbeat_flow
+    from ductor_bot.orchestrator.memory_flush import MemoryFlusher
+
+    o = retired
+    await _seed_history(o)
+    s = await o._sessions.get_active(KEY)
+    o.config.heartbeat.cooldown_minutes = 0
+    o._cli_service.execute.return_value = AgentResponse("alert", session_id="aux")
+    assert await heartbeat_flow(o, KEY) == "alert"
+    mf = MemoryFlusher(
+        MemoryFlushConfig(),
+        o._cli_service,
+        MemoryCompactionConfig(),
+        o.paths,
+        session_resolver=o.resolve_silent_session,
+    )
+    mf.mark_boundary(KEY)
+    await mf.flush(KEY, s)
+    await mf.compact(KEY, s)
+    assert o._cli_service.execute.await_count == 2
+    for call in o._cli_service.execute.await_args_list:
+        req = call.args[0]
+        assert (req.model_override, req.preferred_model, req.resume_session, req.user_id) == (
+            NEW,
+            OLD,
+            None,
+            43,
+        )
+    assert (await o._sessions.get_active(KEY)).session_id == "original"
+    assert mf.should_flush(KEY), "deferred flush request discarded"
+
+
+async def test_manual_auto_topic(retired):
+    o = retired
+    o.config.model = "gpt-a"
+    await _seed_history(o)
+    await o.handle_message(KEY, "/model " + OLD)
+    result = await o.handle_message(KEY, "/model provider-default")
+    assert NEW in result.text
+    o._cli_service.execute.return_value = AgentResponse("ok")
+    await o.handle_message(KEY, "next")
+    assert o._cli_service.execute.await_args.args[0].model_override == NEW
+
+
+async def test_context_preflight(retired):
+    o = retired
+    await _seed_history(o)
+    await o._sessions.set_context_choice(KEY, "max")
+    o._providers._codex_cache_fn = lambda: _inventory(
+        replace(_model(NEW, default=True), context_window=None), _model("gpt-compatible")
+    )
+    result = await o.handle_message(KEY, "next")
+    after = await o._sessions.get_active(KEY)
+    if not o._cli_service.execute.called:
+        pytest.fail(result.text)
+    else:
+        assert after.model == "gpt-compatible"
+
+
+async def test_second_disappearance(retired):
+    o = retired
+    await _seed_history(o)
+    o._cli_service.execute.side_effect = [
+        AgentResponse("ok", session_id="second"),
+        AgentResponse("ok", session_id="third"),
+    ]
+    await o.handle_message(KEY, "first transition")
+    o._providers._codex_cache_fn = lambda: _inventory(_model("gpt-third"))
+    r = await o.handle_message(KEY, "second transition")
+    s = await o._sessions.get_active(KEY)
+    assert (s.preferred_model, s.previous_binding["session_id"], s.session_id) == (
+        OLD,
+        "second",
+        "third",
+    )
+    assert NEW in r.text
+    assert "gpt-third" in r.text
+    assert s.binding_history[-1]["session_id"] == "original"
+
+
+async def test_matrix_primary_wake_is_room_scoped(retired: Orchestrator) -> None:
+    from ductor_bot.messenger.matrix.bot import MatrixBot
+
+    retired.config.allowed_user_ids = [42]
+    await _seed_history(retired, SessionKey.matrix(140))
+    retired._cli_service.execute.return_value = AgentResponse("done", session_id="new")
+    observer = WebhookObserver(
+        retired.paths, retired._webhook_manager, config=retired.config, codex_cache=None
+    )
+    bot = MagicMock(_orchestrator=retired)
+    bot._lock_pool.get.return_value = asyncio.Lock()
+    bot._bus.submit = AsyncMock()
+    observer.set_wake_handler(
+        lambda chat, prompt: MatrixBot._handle_webhook_wake(bot, chat, prompt),
+        targets=lambda: [140, 140],
+    )
+    result = await observer._dispatch_wake("id", "title", "wake")
+    assert result.status == "success"
+    retired._cli_service.execute.assert_awaited_once()
+    request = retired._cli_service.execute.await_args.args[0]
+    assert (request.model_override, request.transport, request.chat_id, request.resume_session) == (
+        NEW,
+        "mx",
+        140,
+        None,
+    )
+    assert bot._bus.submit.await_args.args[0].transport == "mx"
+
+
+async def test_hidden_model_can_keep_pin_but_never_replace_one(retired: Orchestrator) -> None:
+    retired._providers._codex_cache_fn = lambda: _inventory(
+        replace(_model(NEW, default=True), hidden=True), _model("gpt-visible")
+    )
+    assert (await retired.resolve_policy_execution_target(KEY, "run")).model == "gpt-visible"
+    assert (
+        await retired.resolve_policy_execution_target(KEY, "run", model_override=NEW)
+    ).model == NEW
+
+
+@pytest.mark.parametrize(
+    ("transport", "user_id"), [("", 43), ("mx", None), ("tg", None), ("tg", "43")]
+)
+async def test_uncertain_group_actor_cannot_resume(workspace, tmp_path, transport, user_id):
+    _, hub, registry, cli = _setup(workspace, tmp_path, _cache(NEW))
+    entry = registry.create(
+        replace(_submit(), chat_id=-400, transport=transport, user_id=user_id), "codex", OLD
+    )
+    registry.update_status(entry.task_id, "failed", session_id="prior", result_preview="partial")
+    registry.taskmemory_path(entry.task_id).write_text("## Progress\nChecked the first file")
+    before = entry.to_dict()
+    with pytest.raises(ValueError, match="owner"):
+        await hub.resume_routed(entry.task_id, "review")
+    with pytest.raises(ValueError, match="owner"):
+        hub.resume(entry.task_id, "review")
+    cli.execute.assert_not_awaited()
+    assert registry.get(entry.task_id).to_dict() == before

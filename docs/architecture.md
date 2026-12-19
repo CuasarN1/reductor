@@ -168,9 +168,7 @@ Per-topic `/model` behavior:
 5. build `AgentRequest` with `topic_id`
 6. persist in-flight foreground turn (`InflightTracker.begin`)
 7. execute CLI (`execute` or `execute_streaming`)
-8. session recovery (single retry) on:
-   - SIGKILL
-   - invalid resumed session
+8. preserve history and report interruptions without replaying the prompt
 9. on streaming compaction boundaries: mark session for post-turn memory flush/compaction
 10. update session metrics and ID on success
 11. after successful streaming turn: optional silent memory flush + compaction
@@ -188,7 +186,7 @@ Successful empty-result safeguard:
 
 - read-only active-session lookup (no create)
 - skips when no session, provider mismatch, or cooldown not reached
-- executes prompt with session resume
+- resumes only a compatible session, using a fresh call on a verified replacement
 - suppresses pure ACK responses
 - updates session only for non-ACK alerts
 

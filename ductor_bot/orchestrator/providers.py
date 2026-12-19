@@ -206,19 +206,26 @@ class ProviderManager:
     def codex_cache(self) -> CodexModelCache | None:
         return self._codex_cache_fn() if self._codex_cache_fn else None
 
-    def inventory_denial(
+    def inventory_denial(  # noqa: PLR0911, PLR0913
         self,
         provider: str,
         model: str,
         effort: str = "",
         window: int | None = None,
         signature: str = "",
+        pending_preference: str = "",
     ) -> str | None:
         """Final check after asynchronous preparation, before any CLI starts."""
         from ductor_bot.i18n import t
 
         if not self.has_verified_inventory(provider):
+            if pending_preference:
+                return t("model.pinned_unavailable", model=pending_preference)
             return None
+        if pending_preference and self.is_available_model(provider, pending_preference):
+            # A queued displacement is no longer justified. Never silently
+            # change a binding or reuse an id after the last persistence step.
+            return t("model.inventory_changed")
         if not self.is_available_model(provider, model):
             return t("model.pinned_unavailable", model=model)
         if provider == "codex":
@@ -236,7 +243,7 @@ class ProviderManager:
 
     def has_verified_inventory(self, provider: str) -> bool:
         """Whether model absence is meaningful for this provider right now."""
-        if provider not in self._available_providers:
+        if provider not in self._available_providers or self._config.docker.enabled is True:
             return False
         if provider == "codex":
             cache = self._codex_cache_fn() if self._codex_cache_fn else None
@@ -431,7 +438,11 @@ class ProviderManager:
             cache = self._codex_cache_fn() if self._codex_cache_fn else None
             if cache is None or not self.has_verified_inventory(provider):
                 return None
-        available = [item for item in self.available_models() if item.provider == provider]
+        available = [
+            item
+            for item in self.available_models(include_hidden=legacy_pin)
+            if item.provider == provider
+        ]
         if not available:
             return None
         by_id = {item.model: item for item in available}

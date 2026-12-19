@@ -189,6 +189,7 @@ class ObserverManager:
         bus: MessageBus,
         *,
         wake_handler: Callable[[int, str], Awaitable[str | None]] | None = None,
+        wake_targets: Callable[[], list[int]] | None = None,
     ) -> None:
         """Wire all observer result callbacks to the message bus.
 
@@ -244,4 +245,4 @@ class ObserverManager:
 
             self.webhook.set_result_handler(_on_webhook)
             if wake_handler:
-                self.webhook.set_wake_handler(wake_handler)
+                self.webhook.set_wake_handler(wake_handler, targets=wake_targets)

@@ -74,6 +74,18 @@ REMINDER: You are a background task agent with NO direct user access.
 """
 
 
+def _check_owner(entry: TaskEntry) -> None:
+    """Never infer an actor from task text, a group or a Matrix room id."""
+    if (
+        entry.transport not in ("tg", "mx")
+        or type(entry.chat_id) is not int
+        or not entry.chat_id
+        or (entry.user_id is None and not (entry.transport == "tg" and entry.chat_id > 0))
+        or (entry.user_id is not None and (type(entry.user_id) is not int or entry.user_id <= 0))
+    ):
+        raise ValueError(t("model.task_owner"))
+
+
 def _validate_transition(entry: TaskEntry, selected: SelectedModelTarget) -> None:
     preference = entry.preferred_model or entry.model
     if selected.provider != entry.provider or (
@@ -311,8 +323,10 @@ class TaskHub:
             memory = path.read_text(encoding="utf-8")
         except (OSError, UnicodeError) as exc:
             raise ValueError(t("model.checkpoint")) from exc
-        headings = list(re.finditer(r"(?m)^#{1,6}[ \t]+(.+?)\s*$", memory))
-        sections = [i for i, h in enumerate(headings) if h.group(0).strip() == "## Progress"]
+        headings = list(re.finditer(r"(?m)^ {0,3}#{1,6}(?:[ \t]+[^\n]*)?$", memory))
+        sections = [
+            i for i, h in enumerate(headings) if h.group(0).strip().casefold() == "## progress"
+        ]
         if len(sections) != 1:
             raise ValueError(t("model.checkpoint"))
         index = sections[0]
@@ -332,8 +346,14 @@ class TaskHub:
                 entry.prompt_preview.strip(),
                 entry.original_prompt[:500].strip(),
             }
-            or re.match(r"(?i)original (request|prompt|task)\b", progress)
-            or "</progress>" in progress
+            or re.search(
+                r"(?im)^\W*original (request|prompt|task)\b|^ *(?:~~~|```|===|---)|</?progress>",
+                progress,
+            )
+            or (
+                len(entry.original_prompt.strip()) >= 16
+                and entry.original_prompt.strip() in progress
+            )
         ):
             raise ValueError(t("model.checkpoint"))
         return progress
@@ -368,6 +388,7 @@ class TaskHub:
             raise ValueError(msg)
         if parent_agent and parent_agent != entry.parent_agent:
             raise ValueError("Not authorized to resume this task")
+        _check_owner(entry)
         fresh_context = (
             fresh_context
             or not entry.session_id
@@ -431,6 +452,7 @@ class TaskHub:
                 raise ValueError(msg)
             if parent_agent and parent_agent != entry.parent_agent:
                 raise ValueError("Not authorized to resume this task")
+            _check_owner(entry)
             agent_name = entry.parent_agent
             handler = self._route_handlers.get(agent_name)
             if handler is None:
@@ -836,6 +858,8 @@ class TaskHub:
             )
 
             request = await self._bind_task_target(entry, request)
+            # Do not consume prior results on a rejected pre-dispatch validation.
+            cli.validate_dispatch(request)
             if resume_session is not None:
                 self._registry.update_status(
                     entry.task_id,
@@ -981,6 +1005,7 @@ class TaskHub:
                         provider=entry.provider,
                         model=entry.model,
                         error=error_msg,
+                        allow_injection=not binding,
                         original_prompt=entry.original_prompt,
                         thread_id=entry.thread_id,
                         user_id=entry.user_id,

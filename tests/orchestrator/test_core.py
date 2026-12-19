@@ -772,7 +772,7 @@ def test_wire_observers_to_bus_delegates_and_sets_injector(orch: Orchestrator) -
     bus = MagicMock()
     wake = AsyncMock()
     orch.wire_observers_to_bus(bus, wake_handler=wake)
-    orch._observers.wire_to_bus.assert_called_once_with(bus, wake_handler=wake)
+    orch._observers.wire_to_bus.assert_called_once_with(bus, wake_handler=wake, wake_targets=None)
     bus.set_injector.assert_called_once_with(orch)
 
 

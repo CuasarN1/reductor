@@ -121,7 +121,7 @@ async def test_next_message_after_error_resumes_same_session(orch: Orchestrator)
     assert session.message_count == 2
 
 
-async def test_sigkill_still_auto_recovers(orch: Orchestrator) -> None:
+async def test_sigkill_requires_verification_without_replay(orch: Orchestrator) -> None:
     sigkill_resp = _mock_response(is_error=True, result="killed", returncode=-9)
     success_resp = _mock_response(result="Recovered", session_id="sess-keep")
     mock_execute = AsyncMock(side_effect=[sigkill_resp, success_resp])
@@ -133,14 +133,12 @@ async def test_sigkill_still_auto_recovers(orch: Orchestrator) -> None:
 
     result = await normal(orch, SessionKey(chat_id=1), "Run")
 
-    assert result.text == "Recovered"
-    assert mock_execute.call_count == 2
-    mock_reset_provider.assert_called_once_with(
-        SessionKey(chat_id=1), provider="claude", model="opus"
-    )
+    assert "Verify" in result.text
+    mock_execute.assert_awaited_once()
+    mock_reset_provider.assert_not_awaited()
 
 
-async def test_sigkill_resets_only_affected_provider(orch: Orchestrator) -> None:
+async def test_sigkill_keeps_all_provider_history(orch: Orchestrator) -> None:
     await _establish_session(orch, sid="claude-sid")
 
     codex, _ = await orch._sessions.resolve_session(
@@ -158,12 +156,11 @@ async def test_sigkill_resets_only_affected_provider(orch: Orchestrator) -> None
 
     result = await normal(orch, SessionKey(chat_id=1), "Run")
 
-    assert "Execution was interrupted" in result.text
+    assert "Verify" in result.text
     session = await orch._sessions.get_active(SessionKey(chat_id=1))
     assert session is not None
     assert session.provider == "claude"
-    assert session.session_id == ""
-    assert "claude" not in session.provider_sessions
+    assert session.session_id == "claude-sid"
     assert session.provider_sessions["codex"].session_id == "codex-sid"
 
 

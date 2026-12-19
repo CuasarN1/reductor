@@ -35,7 +35,13 @@ def execution_parameters(provider: str, parameters: list[str]) -> list[str]:
                     if separate
                     else (value if option == "--config" else arg[2:].lstrip("="))
                 )
-                key = setting.partition("=")[0].strip().strip("\"'").replace("-", "_")
+                key = (
+                    setting.partition("=")[0]
+                    .partition(".")[0]
+                    .strip()
+                    .strip("\"'")
+                    .replace("-", "_")
+                )
                 if (
                     not setting
                     or key == "model"
@@ -48,7 +54,7 @@ def execution_parameters(provider: str, parameters: list[str]) -> list[str]:
                         "model_catalog_json",
                         "model_providers",
                     }
-                    or key in {"profile", "reasoning_effort"}
+                    or key in {"profiles", "profile", "reasoning_effort"}
                 ):
                     continue
                 kept.extend([arg, setting] if separate else [arg])

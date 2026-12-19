@@ -35,7 +35,13 @@ async def run_matrix_startup(bot: MatrixBot) -> None:
         bot._orchestrator = await Orchestrator.create(bot._config, agent_name=bot._agent_name)
 
         # Wire all observers + injector to bus in one call
-        bot._orchestrator.wire_observers_to_bus(bot._bus)
+        bot._orchestrator.wire_observers_to_bus(
+            bot._bus,
+            wake_handler=bot._handle_webhook_wake,
+            wake_targets=lambda: [
+                bot.id_map.room_to_int(room) for room in bot._config.matrix.allowed_rooms
+            ],
+        )
 
         # Handle restart sentinel (explicit restart via /restart command)
         sentinel = await _handle_restart_sentinel(bot)
