@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -206,91 +206,26 @@ async def test_normal_policy_denial_uses_selected_reasoning_effort(
     assert request.reasoning_effort_override == "medium"
 
 
-async def test_normal_sigkill_recovers_once_then_succeeds(orch: Orchestrator) -> None:
-    """SIGKILL triggers one recovery retry before returning success."""
-    sigkill_resp = _mock_response(is_error=True, result="killed", returncode=-9)
-    success_resp = _mock_response(result="Recovered")
-    mock_execute = AsyncMock(side_effect=[sigkill_resp, success_resp])
-    mock_reset_provider = AsyncMock()
-    object.__setattr__(orch._cli_service, "execute", mock_execute)
-    object.__setattr__(orch._process_registry, "kill_by_chat_topic", AsyncMock(return_value=0))
-    object.__setattr__(orch._sessions, "reset_provider_session", mock_reset_provider)
-
-    result = await normal(orch, SessionKey(chat_id=1), "Hello")
-    assert result.text == "Recovered"
-    assert mock_execute.call_count == 2
-    mock_reset_provider.assert_called_once_with(
-        SessionKey(chat_id=1), provider="claude", model="opus"
-    )
-
-
-async def test_normal_sigkill_recovers_once_then_asks_user_retry(orch: Orchestrator) -> None:
-    """If recovery retry also SIGKILLs, return explicit user guidance."""
-    sigkill_resp = _mock_response(is_error=True, result="killed", returncode=-9)
-    mock_execute = AsyncMock(side_effect=[sigkill_resp, sigkill_resp])
-    mock_reset_provider = AsyncMock()
-    object.__setattr__(orch._cli_service, "execute", mock_execute)
-    object.__setattr__(orch._process_registry, "kill_by_chat_topic", AsyncMock(return_value=0))
-    object.__setattr__(orch._sessions, "reset_provider_session", mock_reset_provider)
-
-    result = await normal(orch, SessionKey(chat_id=1), "Hello")
-    assert result.text == "Execution was interrupted. Please send the same request again."
-    assert mock_execute.call_count == 2
-    mock_reset_provider.assert_called_once_with(
-        SessionKey(chat_id=1), provider="claude", model="opus"
-    )
-
-
-async def test_normal_recovery_clears_topic_abort_marker(orch: Orchestrator) -> None:
-    """Recovery retry clears only the invoking topic abort marker."""
+@pytest.mark.parametrize("streaming", [True, False])
+@pytest.mark.parametrize(
+    ("code", "detail"),
+    [(-9, "killed"), (1, "Invalid session ID: session not found"), (1, "thread/resume failed")],
+)
+async def test_ambiguous_interruption_preserves_history_without_retry(
+    orch: Orchestrator, streaming: bool, code: int, detail: str
+) -> None:
     key = SessionKey(chat_id=1, topic_id=42)
-    sigkill_resp = _mock_response(is_error=True, result="killed", returncode=-9)
-    success_resp = _mock_response(result="Recovered")
-    mock_execute = AsyncMock(side_effect=[sigkill_resp, success_resp])
-    mock_kill = AsyncMock(return_value=1)
-    mock_clear_topic_abort = MagicMock()
-    mock_reset_provider = AsyncMock()
-
-    object.__setattr__(orch._cli_service, "execute", mock_execute)
-    object.__setattr__(orch._process_registry, "kill_by_chat_topic", mock_kill)
-    object.__setattr__(orch._process_registry, "clear_topic_abort", mock_clear_topic_abort)
-    object.__setattr__(orch._sessions, "reset_provider_session", mock_reset_provider)
-
-    result = await normal(orch, key, "Hello")
-
-    assert result.text == "Recovered"
-    mock_kill.assert_awaited_once_with(1, 42)
-    mock_clear_topic_abort.assert_called_once_with(1, 42)
-    mock_reset_provider.assert_called_once_with(key, provider="claude", model="opus")
-
-
-async def test_normal_stale_session_recovery_failed_circuit_breaker(orch: Orchestrator) -> None:
-    """If the fresh-session retry is ALSO stale, stop cascading and surface
-    a clear user-facing error instead of the misleading 'recovered' notice.
-
-    Regression for v0.16.1 MED #8: cap recovery at one retry, log error,
-    and return session.recovery_failed rather than prepending recovery
-    notice onto another stale-session response.
-    """
-    stale_resp = _mock_response(
-        is_error=True, result="Invalid session ID: session not found", returncode=1
-    )
-    mock_execute = AsyncMock(side_effect=[stale_resp, stale_resp])
-    mock_reset_provider = AsyncMock()
-    object.__setattr__(orch._cli_service, "execute", mock_execute)
-    object.__setattr__(orch._process_registry, "kill_by_chat_topic", AsyncMock(return_value=0))
-    object.__setattr__(orch._sessions, "reset_provider_session", mock_reset_provider)
-
-    result = await normal(orch, SessionKey(chat_id=1), "Hello")
-    assert result.text == (
-        "Could not recover your session after a fresh start. "
-        "Please try again or use /new to start over."
-    )
-    # Hard cap: one retry. Must be exactly two calls, never cascade further.
-    assert mock_execute.call_count == 2
-    mock_reset_provider.assert_called_once_with(
-        SessionKey(chat_id=1), provider="claude", model="opus"
-    )
+    session, _ = await orch._sessions.resolve_session(key)
+    session.session_id = "saved"
+    await orch._sessions.update_session(session)
+    execute = AsyncMock(return_value=_mock_response(is_error=True, result=detail, returncode=code))
+    orch._cli_service.execute = execute
+    orch._cli_service.execute_streaming = execute
+    flow = normal_streaming if streaming else normal
+    result = await flow(orch, key, "work")
+    assert result.text
+    execute.assert_awaited_once()
+    assert (await orch._sessions.get_active(key)).session_id == "saved"
 
 
 async def test_normal_does_not_auto_fallback_provider(orch: Orchestrator) -> None:
@@ -476,24 +411,6 @@ async def test_streaming_schedules_memory_flush_without_blocking_reply(
     release.set()
     await asyncio.sleep(0)
     memory_flusher.maybe_flush.assert_awaited_once()
-
-
-async def test_streaming_sigkill_recovers_once_then_succeeds(orch: Orchestrator) -> None:
-    """Streaming path also retries once after SIGKILL."""
-    sigkill_resp = _mock_response(is_error=True, result="killed", returncode=-9)
-    success_resp = _mock_response(result="Recovered stream")
-    mock_streaming = AsyncMock(side_effect=[sigkill_resp, success_resp])
-    mock_reset_provider = AsyncMock()
-    object.__setattr__(orch._cli_service, "execute_streaming", mock_streaming)
-    object.__setattr__(orch._process_registry, "kill_by_chat_topic", AsyncMock(return_value=0))
-    object.__setattr__(orch._sessions, "reset_provider_session", mock_reset_provider)
-
-    result = await normal_streaming(orch, SessionKey(chat_id=1), "Hello")
-    assert result.text == "Recovered stream"
-    assert mock_streaming.call_count == 2
-    mock_reset_provider.assert_called_once_with(
-        SessionKey(chat_id=1), provider="claude", model="opus"
-    )
 
 
 async def test_streaming_error_preserves_session(orch: Orchestrator) -> None:

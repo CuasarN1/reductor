@@ -41,31 +41,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_CODEX_TRANSIENT_STREAM_MAX_ATTEMPTS = 2
-_CODEX_TRANSIENT_STREAM_RETRY_DELAY_SECONDS = 1.0
-_CODEX_TRANSIENT_STREAM_ERROR_MARKERS = (
-    "stream disconnected before completion",
-    "error decoding response body",
-    "error sending request",
-    "failed to connect to websocket",
-    "tls handshake eof",
-    "unexpected eof",
-    "connection reset",
-    "server disconnected",
-    "proxy connection timed out",
-    "network error",
-    "http2 framing",
-)
-_CODEX_NON_TRANSIENT_ERROR_MARKERS = (
-    "usage limit",
-    "rate limit",
-    "unauthorized",
-    "forbidden",
-    "invalid api key",
-    "authentication",
-    "quota",
-)
-
 
 class _StreamCallbacks:
     """Dispatch stream events to the appropriate callbacks."""
@@ -161,16 +136,6 @@ class CLIServiceConfig:
         return list(self.claude_cli_parameters)
 
 
-@dataclass(frozen=True, slots=True)
-class _StreamAttemptResult:
-    """Result of one streaming subprocess attempt."""
-
-    accumulated_text: str
-    callbacks: _StreamCallbacks
-    result_event: ResultEvent | None
-    stream_error: bool
-
-
 class CLIService:
     """Single gateway for every CLI call in the project."""
 
@@ -185,7 +150,7 @@ class CLIService:
         self._config = config
         self._models = models
         self._available_providers = available_providers
-        self.inventory_denial: Callable[[str, str], str | None] | None = None
+        self.inventory_denial: Callable[[str, str, str, int | None, str], str | None] | None = None
         self._process_registry = process_registry
 
     def update_available_providers(self, providers: frozenset[str]) -> None:
@@ -269,7 +234,15 @@ class CLIService:
                 result=f"Router provider '{provider}' is not authenticated.",
                 is_error=True,
             )
-        if self.inventory_denial and (reason := self.inventory_denial(provider, _model)):
+        if self.inventory_denial and (
+            reason := self.inventory_denial(
+                provider,
+                _model,
+                request.reasoning_effort_override or self._config.reasoning_effort,
+                None,
+                "",
+            )
+        ):
             return AgentResponse(result=reason, is_error=True)
         if request.resume_session or request.continue_session:
             return AgentResponse(result="Router requests must be stateless.", is_error=True)
@@ -289,7 +262,7 @@ class CLIService:
         self._log_call(request, agent_resp, elapsed_ms)
         return agent_resp
 
-    async def execute_streaming(  # noqa: C901, PLR0913
+    async def execute_streaming(  # noqa: PLR0913
         self,
         request: AgentRequest,
         on_text_delta: Callable[[str], Awaitable[None]] | None = None,
@@ -298,8 +271,7 @@ class CLIService:
         on_reasoning_delta: Callable[[str], Awaitable[None]] | None = None,
         on_compact_boundary: Callable[[], Awaitable[None]] | None = None,
     ) -> AgentResponse:
-        """Execute a streaming CLI call with automatic fallback to non-streaming."""
-        provider, _model = self.resolve_provider(request)
+        """Dispatch once. A disconnect cannot prove that no work started."""
         if denial := self._policy_denial(request):
             return AgentResponse(result=denial, is_error=True)
 
@@ -310,60 +282,40 @@ class CLIService:
             self._resolve_model(request),
         )
 
-        attempt = 1
-        while True:
-            accumulated_text = ""
-            result_event: ResultEvent | None = None
-            stream_error = False
+        accumulated_text = ""
+        result_event: ResultEvent | None = None
+        stream_error = False
 
-            callbacks = _StreamCallbacks(
-                on_text_delta,
-                on_tool_activity,
-                on_system_status,
-                on_reasoning_delta,
-                on_compact_boundary,
-            )
+        callbacks = _StreamCallbacks(
+            on_text_delta,
+            on_tool_activity,
+            on_system_status,
+            on_reasoning_delta,
+            on_compact_boundary,
+        )
 
-            try:
-                async for event in cli.send_streaming(
-                    prompt=request.prompt,
-                    resume_session=request.resume_session,
-                    continue_session=request.continue_session,
-                    timeout_seconds=request.timeout_seconds,
-                    timeout_controller=request.timeout_controller,
-                ):
-                    if self._request_was_aborted(request):
-                        logger.info("Streaming aborted mid-stream chat=%d", request.chat_id)
-                        break
-                    text, result = await callbacks.dispatch(event)
-                    accumulated_text += text
-                    if result is not None:
-                        result_event = result
-            except asyncio.CancelledError:
-                raise
-            except (OSError, RuntimeError, ValueError, UnicodeDecodeError) as exc:
-                logger.warning(
-                    "Stream error label=%s type=%s", request.process_label, type(exc).__name__
-                )
-                stream_error = True
-
-            attempt_result = _StreamAttemptResult(
-                accumulated_text=accumulated_text,
-                callbacks=callbacks,
-                result_event=result_event,
-                stream_error=stream_error,
-            )
-            if not self._should_retry_codex_stream(provider, request, attempt, attempt_result):
-                break
-
-            attempt += 1
+        try:
+            async for event in cli.send_streaming(
+                prompt=request.prompt,
+                resume_session=request.resume_session,
+                continue_session=request.continue_session,
+                timeout_seconds=request.timeout_seconds,
+                timeout_controller=request.timeout_controller,
+            ):
+                if self._request_was_aborted(request):
+                    logger.info("Streaming aborted mid-stream chat=%d", request.chat_id)
+                    break
+                text, result = await callbacks.dispatch(event)
+                accumulated_text += text
+                if result is not None:
+                    result_event = result
+        except asyncio.CancelledError:
+            raise
+        except (OSError, RuntimeError, ValueError, UnicodeDecodeError) as exc:
             logger.warning(
-                "Transient Codex stream error label=%s attempt=%d/%d; retrying",
-                request.process_label,
-                attempt,
-                _CODEX_TRANSIENT_STREAM_MAX_ATTEMPTS,
+                "Stream error label=%s type=%s", request.process_label, type(exc).__name__
             )
-            await asyncio.sleep(_CODEX_TRANSIENT_STREAM_RETRY_DELAY_SECONDS)
+            stream_error = True
 
         if stream_error or result_event is None:
             return await self._handle_stream_fallback(
@@ -408,26 +360,6 @@ class CLIService:
             request.chat_id
         ) or self._process_registry.was_aborted_topic(request.chat_id, request.topic_id)
 
-    def _should_retry_codex_stream(
-        self,
-        provider: str,
-        request: AgentRequest,
-        attempt: int,
-        result: _StreamAttemptResult,
-    ) -> bool:
-        """Retry only safe transient Codex stream failures."""
-        if request.preferred_model:
-            return False
-        if provider != "codex" or attempt >= _CODEX_TRANSIENT_STREAM_MAX_ATTEMPTS:
-            return False
-        if self._request_was_aborted(request):
-            return False
-        if result.stream_error or result.result_event is None or not result.result_event.is_error:
-            return False
-        if result.accumulated_text or result.callbacks.saw_tool_activity:
-            return False
-        return _is_transient_codex_stream_error(result.result_event.result)
-
     async def _handle_stream_fallback(
         self,
         request: AgentRequest,
@@ -436,7 +368,7 @@ class CLIService:
         stream_error: bool,
         init_session_id: str | None = None,
     ) -> AgentResponse:
-        """Handle failed or incomplete streaming: use accumulated text or retry."""
+        """Return partial output or interruption guidance without a second CLI call."""
         was_aborted = self._request_was_aborted(request)
         logger.info(
             "Stream fallback: aborted=%s accumulated=%d init_sid=%s",
@@ -455,30 +387,12 @@ class CLIService:
             )
             return AgentResponse(result=accumulated_text, session_id=init_session_id)
 
-        if request.preferred_model:
-            from ductor_bot.i18n import t
+        from ductor_bot.i18n import t
 
-            # A disconnected stream is not evidence that no work started.
-            return AgentResponse(
-                result=t("recovery.interrupted_body"), is_error=True, session_id=init_session_id
-            )
-        logger.warning(
-            "Streaming failed error=%s accumulated=%d chars, retrying non-streaming",
-            stream_error,
-            len(accumulated_text),
-        )
-        resp = await self.execute(request)
         return AgentResponse(
-            result=resp.result,
-            returncode=resp.returncode,
-            session_id=resp.session_id,
-            is_error=resp.is_error,
-            cost_usd=resp.cost_usd,
-            total_tokens=resp.total_tokens,
-            input_tokens=resp.input_tokens,
-            timed_out=resp.timed_out,
-            duration_ms=resp.duration_ms,
-            stream_fallback=True,
+            result=(accumulated_text + "\n" + t("recovery.interrupted_body")).strip(),
+            is_error=True,
+            session_id=init_session_id,
         )
 
     def resolve_provider(self, request: AgentRequest) -> tuple[str, str]:
@@ -534,7 +448,15 @@ class CLIService:
     def _policy_denial(self, request: AgentRequest) -> str | None:
         """Return model-policy denial text for this request, if any."""
         provider, model = self.resolve_provider(request)
-        if self.inventory_denial and (reason := self.inventory_denial(provider, model)):
+        if self.inventory_denial and (
+            reason := self.inventory_denial(
+                provider,
+                model,
+                request.reasoning_effort_override or self._config.reasoning_effort,
+                request.context_window_override,
+                request.context_signature,
+            )
+        ):
             return reason
         user_id = subject_id_for_request(request.user_id, request.chat_id, request.transport)
         if user_id is not None and user_id in self._config.model_policy_admin_user_ids:
@@ -569,14 +491,6 @@ class CLIService:
             response.total_tokens,
             elapsed_ms,
         )
-
-
-def _is_transient_codex_stream_error(message: str) -> bool:
-    """Return true for transport-like Codex stream failures worth one retry."""
-    normalized = message.casefold()
-    if any(marker in normalized for marker in _CODEX_NON_TRANSIENT_ERROR_MARKERS):
-        return False
-    return any(marker in normalized for marker in _CODEX_TRANSIENT_STREAM_ERROR_MARKERS)
 
 
 def _cli_response_to_agent_response(

@@ -148,10 +148,12 @@ class MemoryFlusher:
             self._boundary_seen.discard(key)
             return
 
+        deferred = False
         try:
             async with self._session_lock(key):
                 current = await self._current_session(key, session)
                 if current is None or not current.session_id:
+                    deferred = True
                     # A flush needs the original conversation. Compaction below
                     # can still run from the scoped memory file alone.
                     return
@@ -175,8 +177,9 @@ class MemoryFlusher:
         except (CLIError, RuntimeError, OSError) as exc:
             logger.warning("Memory flush failed chat=%d type=%s", key.chat_id, type(exc).__name__)
         finally:
-            self._last_flushed[key] = time.monotonic()
-            self._boundary_seen.discard(key)
+            if not deferred:
+                self._last_flushed[key] = time.monotonic()
+                self._boundary_seen.discard(key)
 
     async def compact(
         self,

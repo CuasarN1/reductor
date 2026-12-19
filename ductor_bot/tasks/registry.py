@@ -12,6 +12,7 @@ from typing import Any
 
 from ductor_bot.cli.types import ModelSelectionOrigin
 from ductor_bot.config import AUTO_MODEL_SELECTOR
+from ductor_bot.i18n import t
 from ductor_bot.infra.json_store import atomic_json_save, load_json
 from ductor_bot.tasks.models import TaskEntry, TaskSubmit, normalise_priority
 
@@ -48,7 +49,7 @@ class TaskRegistry:
                 continue
             if entry.status == "running":
                 entry.status = "failed"
-                entry.error = "Bot restarted while task was running"
+                entry.error = "Bot restarted while task was running. " + t("model.checkpoint")
                 logger.info("Downgraded stale running task %s to failed", entry.task_id)
             self._entries[entry.task_id] = entry
 
@@ -142,6 +143,19 @@ class TaskRegistry:
             inherit_context=inherit_context,
             session_id=session_id,
             preferred_model=preferred_model,
+            binding_history=current.binding_history
+            + (
+                (
+                    {
+                        "model": current.model,
+                        "provider": current.provider,
+                        "session_id": current.session_id,
+                        "context": current.context_signature,
+                    },
+                )
+                if not session_id and current.session_id
+                else ()
+            ),
             previous_session_id=(
                 current.session_id
                 if not session_id and current.session_id

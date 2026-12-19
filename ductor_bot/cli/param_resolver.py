@@ -14,6 +14,55 @@ if TYPE_CHECKING:
 
 from ductor_bot.config import _GEMINI_ALIASES, AUTO_MODEL_SELECTOR, CLAUDE_MODELS, get_gemini_models
 
+
+def execution_parameters(provider: str, parameters: list[str]) -> list[str]:
+    """Keep independent flags. Only the validated binding controls model and context."""
+    kept: list[str] = []
+    it = iter(parameters)
+    for arg in it:
+        if arg == "--":
+            break
+        option, equal, value = arg.partition("=")
+        reserved = {"--model", "-m", "--fallback-model", "--reasoning-effort", "--effort"}
+        if provider == "codex":
+            reserved.update({"--profile", "-p", "--local-provider"})
+            if option == "--oss":
+                continue
+            if option in {"-c", "--config"} or arg.startswith("-c"):
+                separate = not equal and arg in {"-c", "--config"}
+                setting = (
+                    next(it, "")
+                    if separate
+                    else (value if option == "--config" else arg[2:].lstrip("="))
+                )
+                key = setting.partition("=")[0].strip().strip("\"'").replace("-", "_")
+                if (
+                    not setting
+                    or key == "model"
+                    or key
+                    in {
+                        "model_provider",
+                        "model_reasoning_effort",
+                        "model_context_window",
+                        "model_auto_compact_token_limit",
+                        "model_catalog_json",
+                        "model_providers",
+                    }
+                    or key in {"profile", "reasoning_effort"}
+                ):
+                    continue
+                kept.extend([arg, setting] if separate else [arg])
+                continue
+        if option in reserved:
+            if not equal:
+                next(it, None)
+            continue
+        if arg.startswith("-m") or (provider == "codex" and arg.startswith("-p")):
+            continue
+        kept.append(arg)
+    return kept
+
+
 _TASK_PROVIDERS: frozenset[str] = frozenset({"claude", "codex", "gemini"})
 
 

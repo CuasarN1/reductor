@@ -326,7 +326,7 @@ async def test_execute_streaming_success() -> None:
     assert deltas == ["Hello ", "world!"]
 
 
-async def test_execute_streaming_fallback_on_error() -> None:
+async def test_execute_streaming_no_fallback_on_error() -> None:
     svc = _make_service()
 
     mock_response = CLIResponse(result="Fallback result", session_id="sess-2")
@@ -338,11 +338,11 @@ async def test_execute_streaming_fallback_on_error() -> None:
 
         resp = await svc.execute_streaming(AgentRequest(prompt="hello", chat_id=1))
 
-    assert resp.stream_fallback is True
-    assert resp.result == "Fallback result"
+    assert resp.is_error
+    mock_cli.send.assert_not_awaited()
 
 
-async def test_execute_streaming_retries_transient_codex_error_before_text() -> None:
+async def test_execute_streaming_does_not_replay_transient_error_before_text() -> None:
     svc = _make_service()
     attempts = 0
 
@@ -386,13 +386,10 @@ async def test_execute_streaming_retries_transient_codex_error_before_text() -> 
             on_text_delta=on_delta,
         )
 
-    assert attempts == 2
-    mock_sleep.assert_awaited_once()
-    assert resp.is_error is False
-    assert resp.stream_fallback is False
-    assert resp.result == "Recovered"
-    assert resp.session_id == "sess-ok"
-    assert deltas == ["Recovered"]
+    assert attempts == 1
+    mock_sleep.assert_not_awaited()
+    assert resp.is_error
+    assert not deltas
 
 
 async def test_execute_streaming_does_not_retry_transient_codex_error_after_text() -> None:

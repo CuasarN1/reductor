@@ -205,9 +205,7 @@ class Orchestrator:
         self._webhook_manager = WebhookManager(hooks_path=paths.webhooks_path)
         self._observers = ObserverManager(config, paths)
         self._providers._codex_cache_fn = lambda: (
-            self._observers.codex_cache_obs.get_cache()
-            if self._observers.codex_cache_obs
-            else self._observers.codex_cache
+            self._observers.codex_cache_obs.get_cache() if self._observers.codex_cache_obs else None
         )
         self._providers.gemini_cache_fn = lambda: (
             self._observers.gemini_cache_obs.get_cache()
@@ -369,6 +367,16 @@ class Orchestrator:
                 compatible = False
         return SilentTarget(target, current.session_id if compatible else None, window)
 
+    async def context_choice(self, key: SessionKey) -> str:
+        if key.transport != "tg":
+            return "auto"
+        session = await self._sessions.get_active(key)
+        return (
+            session.context_choices.get(str(key.user_id or key.chat_id), "auto")
+            if session
+            else "auto"
+        )
+
     async def topic_context_window(self, key: SessionKey, provider: str, model: str) -> int | None:
         """Resolve a validated topic choice for a new Codex request."""
         if key.transport != "tg" or provider != "codex":
@@ -430,6 +438,7 @@ class Orchestrator:
         selected = await self.resolve_policy_execution_target(
             key,
             submit.prompt,
+            inherit_context=submit.inherit_context,
             provider_override=submit.provider_override or None,
             model_override=submit.model_override or None,
             reasoning_effort_override=submit.thinking_override or None,
@@ -466,6 +475,7 @@ class Orchestrator:
         selected = await self.resolve_policy_execution_target(
             key,
             prompt,
+            inherit_context=False,
             provider_override=overrides.provider,
             model_override=overrides.model,
             reasoning_effort_override=overrides.reasoning_effort,
@@ -703,7 +713,7 @@ class Orchestrator:
         choice = selected or fallback
         return self._providers.resolve_preference(choice, user_id) if choice else None
 
-    async def resolve_policy_execution_target(  # noqa: PLR0913
+    async def resolve_policy_execution_target(  # noqa: C901, PLR0913
         self,
         key: SessionKey,
         prompt: str,
@@ -712,6 +722,7 @@ class Orchestrator:
         model_override: str | None = None,
         reasoning_effort_override: str | None = None,
         selection_origin: ModelSelectionOrigin = "infrastructure",
+        inherit_context: bool = True,
         session_target: SelectedModelTarget | None = None,
     ) -> SelectedModelTarget:
         """Resolve one execution target and enforce the caller's model policy.
@@ -758,6 +769,25 @@ class Orchestrator:
             if not model or self.models.provider_for(model) != provider:
                 raise ValueError(t("model.pinned_unavailable", model=model or provider))
             pinned = SelectedModelTarget(model, provider, reasoning_effort_override)
+
+        # Apply the topic contract before choosing among substitutes.
+        preference = pinned
+        if not preference and self._config.model != AUTO_MODEL_SELECTOR:
+            preference = SelectedModelTarget(
+                self._config.model, self.models.provider_for(self._config.model)
+            )
+        if (
+            inherit_context
+            and preference
+            and preference.provider == "codex"
+            and self._providers.has_verified_inventory("codex")
+            and not self._providers.is_available_model(
+                "codex", preference.preferred_model or preference.model
+            )
+        ):
+            pinned = self._providers.resolve_preference(
+                preference, user_id, context_choice=await self.context_choice(key)
+            )
 
         selected: SelectedModelTarget | None
         if pinned and (reasoning_effort_override or pinned.provider != "codex"):
@@ -1212,6 +1242,7 @@ class Orchestrator:
             reasoning_effort_override=selected.reasoning_effort or "",
             model_selection_origin=model_selection_origin,
             session_name=ns.name,
+            context_signature=ns.context_signature,
             context_window=context_window,
             inherit_topic_context=True,
             provider_override=selected.provider,
@@ -1265,6 +1296,7 @@ class Orchestrator:
             reasoning_effort_override=ns.reasoning_effort,
             model_selection_origin="infrastructure",
             session_name=session_name,
+            context_signature=ns.context_signature,
             context_window=ns.context_window,
             inherit_topic_context=True,
             resume_session_id=ns.session_id,

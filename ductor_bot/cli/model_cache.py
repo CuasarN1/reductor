@@ -9,6 +9,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from shutil import which
 from typing import Any, Self
 
 from ductor_bot.infra.atomic_io import atomic_text_save
@@ -32,10 +33,48 @@ class BaseModelCache(ABC):
     models: Any
 
     discovered: bool
+    _source: tuple[object, ...] | None = None
+
+    @classmethod
+    def _authority(cls) -> tuple[object, ...]:
+        """Process-local provenance. Never persist a path or restore trust from disk."""
+        try:
+            if cls._provider_name().lower() == "gemini":
+                from ductor_bot.cli.gemini_utils import active_gemini_package
+
+                package = active_gemini_package()
+                if not package:
+                    return ()
+                binary, root, version = package
+                paths = [binary, root / "package.json"]
+                if (root / "bundle").is_dir():
+                    paths.extend(sorted((root / "bundle").glob("*.js")))
+                else:
+                    paths.append(
+                        root / "node_modules/@google/gemini-cli-core/dist/src/config/models.js"
+                    )
+            else:
+                binary = Path(which(cls._provider_name().lower()) or "").resolve(strict=True)
+                if not binary.is_file():
+                    return ()
+                version = ""
+                paths = [binary]
+            return (
+                version,
+                *(
+                    (path, stat.st_ino, stat.st_mtime_ns, stat.st_size)
+                    for path in paths
+                    for stat in (path.stat(),)
+                ),
+            )
+        except (OSError, RuntimeError):
+            return ()
 
     @property
     def verified(self) -> bool:
         """Only a live, recent discovery can establish that a pin disappeared."""
+        if self._source is not None and (not self._source or self._authority() != self._source):
+            return False
         if not self.discovered or not self.models or self.models == self._fallback_models():
             return False
         try:
@@ -132,6 +171,7 @@ class BaseModelCache(ABC):
         name = cls._provider_name()
 
         try:
+            source = cls._authority()
             models = await cls._discover()
             model_count = len(models) if isinstance(models, Sequence) else 0
             logger.info("Discovered %d %s models", model_count, name)
@@ -145,6 +185,7 @@ class BaseModelCache(ABC):
                 last_updated=datetime.now(UTC).isoformat(),
                 models=models,
             )
+            object.__setattr__(cache, "_source", source)
             try:
                 content = json.dumps(cache.to_json(), indent=2)
                 await asyncio.to_thread(atomic_text_save, cache_path, content)

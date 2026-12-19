@@ -206,12 +206,32 @@ class ProviderManager:
     def codex_cache(self) -> CodexModelCache | None:
         return self._codex_cache_fn() if self._codex_cache_fn else None
 
-    def inventory_denial(self, provider: str, model: str) -> str | None:
+    def inventory_denial(
+        self,
+        provider: str,
+        model: str,
+        effort: str = "",
+        window: int | None = None,
+        signature: str = "",
+    ) -> str | None:
         """Final check after asynchronous preparation, before any CLI starts."""
         from ductor_bot.i18n import t
 
-        if self.has_verified_inventory(provider) and not self.is_available_model(provider, model):
+        if not self.has_verified_inventory(provider):
+            return None
+        if not self.is_available_model(provider, model):
             return t("model.pinned_unavailable", model=model)
+        if provider == "codex":
+            cache = self.codex_cache
+            info = cache.get_model(model) if cache else None
+            if not info or (effort and effort not in info.supported_efforts):
+                return t("model.pinned_unavailable", model=model)
+            maximum = info.max_context_window or info.context_window
+            if window is not None and (not maximum or not 8192 <= window <= maximum):
+                return t("context.unavailable")
+            effective = window or info.context_window
+            if signature and signature != f"{model}:{effective or 'unknown'}":
+                return t("context.unavailable")
         return None
 
     def has_verified_inventory(self, provider: str) -> bool:
@@ -242,10 +262,12 @@ class ProviderManager:
             new,
         )
 
-    def resolve_preference(
+    def resolve_preference(  # noqa: C901
         self,
         target: SelectedModelTarget,
         user_id: int | None,
+        *,
+        context_choice: str = "auto",
     ) -> SelectedModelTarget:
         """Resolve an execution preference without changing its authorization or provider.
 
@@ -274,7 +296,7 @@ class ProviderManager:
             return target
         available = {
             item.model: item
-            for item in self.available_models()
+            for item in self.available_models(include_hidden=preferred)
             if item.provider == provider and self.models.provider_for(item.model) == provider
         }
         if preferred in available:
@@ -296,12 +318,24 @@ class ProviderManager:
                 desired = target.reasoning_effort or self._config.reasoning_effort
                 metadata = self.codex_cache
                 info = metadata.get_model(model) if metadata else None
+                if preferred != model and context_choice != "auto":
+                    from ductor_bot.orchestrator.context_window import resolve_context_window
+
+                    try:
+                        resolve_context_window(context_choice, info)
+                    except ValueError:
+                        continue
                 default = (
                     info.default_effort if info and info.default_effort in allowed else allowed[0]
                 )
                 effort = desired if desired in allowed else default
             if model != preferred:
-                self._report_replacement("execution", provider, preferred, model)
+                self._report_replacement(
+                    "execution",
+                    provider,
+                    target.model if target.model not in available else preferred,
+                    model,
+                )
             return SelectedModelTarget(
                 model, provider, effort, preferred if model != preferred else ""
             )
@@ -312,8 +346,8 @@ class ProviderManager:
             cache = self._codex_cache_fn() if self._codex_cache_fn else None
             if cache and self.has_verified_inventory(provider):
                 return [
-                    *sorted(m.id for m in cache.models if m.is_default),
-                    *sorted(m.id for m in cache.models if m.is_recommended),
+                    *sorted(m.id for m in cache.models if not m.hidden and m.is_default),
+                    *sorted(m.id for m in cache.models if not m.hidden and m.is_recommended),
                 ]
             return []
         if provider == "gemini":
@@ -328,10 +362,11 @@ class ProviderManager:
         ):
             return False
         return any(
-            item.provider == provider and item.model == model for item in self.available_models()
+            item.provider == provider and item.model == model
+            for item in self.available_models(include_hidden=model)
         )
 
-    def available_models(self) -> tuple[AvailableModel, ...]:
+    def available_models(self, *, include_hidden: str = "") -> tuple[AvailableModel, ...]:
         """Return discovered models for authenticated providers in stable order."""
         result: list[AvailableModel] = []
         for provider in ("claude", "codex", "gemini", "antigravity"):
@@ -354,6 +389,7 @@ class ProviderManager:
                             model.description,
                         )
                         for model in codex.models
+                        if not model.hidden or model.id == include_hidden
                     )
                 continue
             if provider == "gemini":

@@ -82,8 +82,7 @@ class TestBuildCmdWithTaskExecutionConfig:
         assert "--model" in result.cmd
         assert "gpt-5.2-codex" in result.cmd
         assert "--dangerously-bypass-approvals-and-sandbox" in result.cmd
-        # Medium is default, so no reasoning effort flag should be added
-        assert "model_reasoning_effort" not in " ".join(result.cmd)
+        assert "model_reasoning_effort=medium" in result.cmd
         assert result.stdin_input is None
 
     def test_build_cmd_codex_with_parameters(self) -> None:

@@ -96,19 +96,6 @@ def _make_timeout_controller(orch: Orchestrator, kind: str) -> TimeoutController
     )
 
 
-async def _prepare_context_window(
-    orch: Orchestrator, key: SessionKey, provider: str, model: str
-) -> tuple[int | None, bool]:
-    """Snapshot a Telegram topic choice and validate against current Codex metadata."""
-    if provider != "codex":
-        return None, False
-    window = await orch.topic_context_window(key, provider, model)
-    _choice, changed = await orch._sessions.prepare_context_choice(
-        key, provider, orch.context_signature(provider, model, window)
-    )
-    return window, changed
-
-
 async def _prepare_normal(  # noqa: C901, PLR0912
     orch: Orchestrator,
     key: SessionKey,
@@ -136,7 +123,12 @@ async def _prepare_normal(  # noqa: C901, PLR0912
         model_override is None
         and active
         and active.model != AUTO_MODEL_SELECTOR
-        and (has_execution_history or active.model_origin != "automatic" or active.preferred_model)
+        and (
+            has_execution_history
+            or active.model_origin != "automatic"
+            or active.preferred_model
+            or (key.topic_id is not None and orch._config.model != AUTO_MODEL_SELECTOR)
+        )
     ):
         session_target = SelectedModelTarget(
             active.model, active.provider, preferred_model=active.preferred_model
@@ -165,19 +157,16 @@ async def _prepare_normal(  # noqa: C901, PLR0912
         else:
             persisted_origin = "automatic"
 
+    context_window = await orch.topic_context_window(key, req_provider, req_model)
+    signature = orch.context_signature(req_provider, req_model, context_window)
     session, is_new = await orch._sessions.resolve_session(
         key,
+        context_signature=signature,
         provider=req_provider,
         model=req_model,
         preferred_model=selected.preferred_model,
         model_origin=persisted_origin,
     )
-    context_window, context_changed = await _prepare_context_window(
-        orch, key, req_provider, req_model
-    )
-    if context_changed:
-        session = await orch._sessions.get_active(key) or session
-        is_new = True
     if session.session_id:
         set_log_context(session_id=session.session_id)
     logger.info(
@@ -222,7 +211,13 @@ async def _prepare_normal(  # noqa: C901, PLR0912
         prompt=prompt,
         preferred_model=selected.preferred_model,
         model_notice=(
-            t("model.replaced", old=selected.preferred_model, new=req_model)
+            t(
+                "model.replaced",
+                old=active.model
+                if active and active.preferred_model == selected.preferred_model
+                else selected.preferred_model,
+                new=req_model,
+            )
             if selected.preferred_model
             and (
                 not active
@@ -236,6 +231,7 @@ async def _prepare_normal(  # noqa: C901, PLR0912
         provider_override=req_provider,
         reasoning_effort_override=reasoning_effort_override,
         context_window_override=context_window,
+        context_signature=signature,
         inherit_topic_context=key.transport == "tg",
         model_selection_origin=model_selection_origin,
         chat_id=key.chat_id,
@@ -334,15 +330,7 @@ async def _handle_timeout(
 
 
 def _sigkill_user_msg() -> str:
-    return t("session.sigkill")
-
-
-def _session_recovered_msg() -> str:
-    return t("session.recovered")
-
-
-def _session_recovery_failed_msg() -> str:
-    return t("session.recovery_failed")
+    return t("recovery.interrupted_body")
 
 
 def _is_sigkill(response: AgentResponse) -> bool:
@@ -363,7 +351,7 @@ _INVALID_SESSION_MARKERS = (
 
 
 def _is_invalid_session(response: AgentResponse) -> bool:
-    """Return True when the CLI rejected a ``--resume`` session ID.
+    """Recognize common error messages for guidance only.
 
     Happens when sessions created on host are resumed inside Docker
     (or vice-versa) because working directories differ.
@@ -372,149 +360,6 @@ def _is_invalid_session(response: AgentResponse) -> bool:
         return False
     lower = (response.result or "").lower()
     return any(marker in lower for marker in _INVALID_SESSION_MARKERS)
-
-
-def _needs_session_recovery(response: AgentResponse) -> bool:
-    """Return True when the response warrants an automatic session reset + retry."""
-    return _is_sigkill(response) or _is_invalid_session(response)
-
-
-@dataclass(slots=True)
-class _RecoveryContext:
-    """Context for session recovery."""
-
-    reason: str
-    model_override: str | None
-    streaming: bool = False
-    cbs: StreamingCallbacks = field(default_factory=StreamingCallbacks)
-
-
-@dataclass(slots=True)
-class _RecoveryOutcome:
-    """Result of the one-shot session-recovery gate.
-
-    ``retry_performed`` is True when a fresh-session retry actually ran.
-    ``session_recovered`` is True only when that retry succeeded after an
-    invalid-session rejection (used to prepend the user-facing notice).
-    ``failed_result`` is non-None when the retry still returned stale-session
-    and callers must short-circuit with it (MED #8 circuit breaker).
-    """
-
-    request: AgentRequest
-    session: SessionData
-    response: AgentResponse
-    retry_performed: bool
-    session_recovered: bool
-    failed_result: OrchestratorResult | None
-
-
-async def _maybe_recover_session(  # noqa: PLR0913
-    orch: Orchestrator,
-    key: SessionKey,
-    text: str,
-    request: AgentRequest,
-    session: SessionData,
-    response: AgentResponse,
-    *,
-    model_override: str | None,
-    allow_recovery: bool = True,
-    streaming: bool = False,
-    cbs: StreamingCallbacks | None = None,
-) -> _RecoveryOutcome:
-    """Run the one-shot recovery gate shared by normal() and normal_streaming().
-
-    If the CLI reported a recoverable failure (SIGKILL or stale session) AND
-    the user did not abort/interrupt, retry exactly once with a fresh session.
-    If the retry ALSO returns stale-session, emit a clear error and surface
-    ``failed_result`` so callers can short-circuit (MED #8 hard cap).
-    """
-    _reg = orch._process_registry
-    if (
-        _reg.was_aborted(key.chat_id)
-        or _reg.was_aborted_topic(key.chat_id, key.topic_id)
-        or _reg.was_interrupted(key.chat_id)
-        or not allow_recovery
-        or request.model_notice
-        or session.preferred_model
-        or not _needs_session_recovery(response)
-    ):
-        return _RecoveryOutcome(
-            request=request,
-            session=session,
-            response=response,
-            retry_performed=False,
-            session_recovered=False,
-            failed_result=None,
-        )
-
-    session_recovered = _is_invalid_session(response)
-    reason = "invalid_session" if session_recovered else "sigkill"
-    ctx = _RecoveryContext(
-        reason=reason,
-        model_override=model_override,
-        streaming=streaming,
-        cbs=cbs or StreamingCallbacks(),
-    )
-    request, session, response = await _recover_session(orch, key, text, ctx)
-    failed_result: OrchestratorResult | None = None
-    if _is_invalid_session(response):
-        logger.error("Session recovery failed on retry for chat_id=%s", key.chat_id)
-        failed_result = OrchestratorResult(text=_session_recovery_failed_msg())
-    return _RecoveryOutcome(
-        request=request,
-        session=session,
-        response=response,
-        retry_performed=True,
-        session_recovered=session_recovered,
-        failed_result=failed_result,
-    )
-
-
-async def _recover_session(
-    orch: Orchestrator,
-    key: SessionKey,
-    text: str,
-    ctx: _RecoveryContext,
-) -> tuple[AgentRequest, SessionData, AgentResponse]:
-    """Reset the active provider session and retry once.
-
-    When callbacks are set in *ctx.cbs*, the retry uses streaming execution.
-    """
-    logger.warning("recovery.%s chat=%s action=retry", ctx.reason, key.chat_id)
-    active = await orch._sessions.get_active(key)
-    if (
-        active is not None
-        and orch._providers.has_verified_inventory(active.provider)
-        and not orch._providers.is_available_model(active.provider, active.model)
-    ):
-        raise PinnedModelUnavailableError(t("model.pinned_unavailable", model=active.model))
-    if active is not None:
-        model_name, provider_name = active.model, active.provider
-    else:
-        model_name, provider_name = orch.resolve_runtime_target(orch._config.model)
-    await orch._process_registry.kill_by_chat_topic(key.chat_id, key.topic_id)
-    orch._process_registry.clear_topic_abort(key.chat_id, key.topic_id)
-    await orch._sessions.reset_provider_session(key, provider=provider_name, model=model_name)
-
-    cb = ctx.cbs
-    if ctx.reason == "invalid_session" and cb.on_text_delta is not None:
-        await cb.on_text_delta(f"{_session_recovered_msg()}\n\n")
-    elif cb.on_system_status is not None:
-        await cb.on_system_status("recovering")
-
-    request, session = await _prepare_normal(orch, key, text, model_override=ctx.model_override)
-    if (request.provider_override, request.model_override) != (provider_name, model_name):
-        raise PinnedModelUnavailableError(t("model.pinned_unavailable", model=model_name))
-    if ctx.streaming:
-        response = await orch._cli_service.execute_streaming(
-            request,
-            on_text_delta=cb.on_text_delta,
-            on_tool_activity=cb.on_tool_activity,
-            on_system_status=cb.on_system_status,
-        )
-    else:
-        response = await orch._cli_service.execute(request)
-    return request, session, response
 
 
 def _request_target(orch: Orchestrator, request: AgentRequest) -> tuple[str, str]:
@@ -601,7 +446,7 @@ async def _gemini_missing_config_key_warning(
     return OrchestratorResult(text=t("gemini.missing_key"))
 
 
-async def normal(  # noqa: C901, PLR0911, PLR0912, PLR0913
+async def normal(  # noqa: C901, PLR0911, PLR0913
     orch: Orchestrator,
     key: SessionKey,
     text: str,
@@ -611,6 +456,7 @@ async def normal(  # noqa: C901, PLR0911, PLR0912, PLR0913
     allow_recovery: bool = True,
 ) -> OrchestratorResult:
     """Handle normal conversation with session resume."""
+    del allow_recovery  # Kept for transport compatibility. No CLI response authorizes replay.
     logger.info("Normal flow starting")
     if denial := _manual_model_override_denial(orch, key, model_override):
         return denial
@@ -628,20 +474,6 @@ async def normal(  # noqa: C901, PLR0911, PLR0912, PLR0913
     _begin_inflight(orch, request, session, is_recovery=is_recovery)
     try:
         response = await orch._cli_service.execute(request)
-        outcome = await _maybe_recover_session(
-            orch,
-            key,
-            text,
-            request,
-            session,
-            response,
-            model_override=model_override,
-            allow_recovery=allow_recovery and not is_recovery,
-        )
-        if outcome.failed_result is not None:
-            return outcome.failed_result
-        request, session, response = outcome.request, outcome.session, outcome.response
-        session_recovered = outcome.session_recovered
         _reg = orch._process_registry
         if (
             _reg.was_aborted(key.chat_id)
@@ -675,8 +507,6 @@ async def normal(  # noqa: C901, PLR0911, PLR0912, PLR0913
         )
         if request.model_notice:
             result.text = f"{request.model_notice}\n\n{result.text}"
-        if session_recovered:
-            result.text = f"{_session_recovered_msg()}\n\n{result.text}"
         return result  # noqa: TRY300
     except PinnedModelUnavailableError as exc:
         return OrchestratorResult(text=str(exc))
@@ -684,7 +514,7 @@ async def normal(  # noqa: C901, PLR0911, PLR0912, PLR0913
         orch._inflight_tracker.complete(key.chat_id)
 
 
-async def normal_streaming(  # noqa: C901, PLR0911, PLR0912
+async def normal_streaming(  # noqa: C901, PLR0911
     orch: Orchestrator,
     key: SessionKey,
     text: str,
@@ -725,20 +555,6 @@ async def normal_streaming(  # noqa: C901, PLR0911, PLR0912
             on_reasoning_delta=cb.on_reasoning_delta,
             on_compact_boundary=_on_compact if orch._memory_flusher is not None else None,
         )
-        outcome = await _maybe_recover_session(
-            orch,
-            key,
-            text,
-            request,
-            session,
-            response,
-            model_override=model_override,
-            streaming=True,
-            cbs=cb,
-        )
-        if outcome.failed_result is not None:
-            return outcome.failed_result
-        request, session, response = outcome.request, outcome.session, outcome.response
         _reg = orch._process_registry
         if (
             _reg.was_aborted(key.chat_id)
@@ -915,6 +731,7 @@ async def named_session_flow(  # noqa: PLR0911
         provider_override=ns.provider,
         reasoning_effort_override=ns.reasoning_effort or None,
         context_window_override=ns.context_window,
+        context_signature=ns.context_signature,
         inherit_topic_context=key.transport == "tg",
         model_selection_origin="infrastructure",
         chat_id=key.chat_id,
@@ -927,10 +744,14 @@ async def named_session_flow(  # noqa: PLR0911
         timeout_controller=_make_timeout_controller(orch, "normal"),
     )
     if denial := _model_policy_denial(orch, request):
-        ns.status = "idle"
+        orch._named_sessions.release(ns)
         return denial
-    response = await orch._cli_service.execute(request)
+    try:
+        response = await orch._cli_service.execute(request)
 
+    except BaseException:
+        orch._named_sessions.release(ns)
+        raise
     _reg = orch._process_registry
     if (
         _reg.was_aborted(key.chat_id)
@@ -938,10 +759,10 @@ async def named_session_flow(  # noqa: PLR0911
         or _reg.was_interrupted(key.chat_id)
     ):
         _reg.clear_interrupt(key.chat_id)
-        ns.status = "idle"
+        orch._named_sessions.release(ns)
         return OrchestratorResult(text="")
     if response.is_error:
-        ns.status = "idle"
+        orch._named_sessions.release(ns)
         return OrchestratorResult(text=f"{tag}{t('error.generic', detail=response.result[:500])}")
 
     orch._named_sessions.update_after_response(key.chat_id, session_name, response.session_id or "")
@@ -981,6 +802,7 @@ async def named_session_streaming(  # noqa: C901, PLR0911
         provider_override=ns.provider,
         reasoning_effort_override=ns.reasoning_effort or None,
         context_window_override=ns.context_window,
+        context_signature=ns.context_signature,
         inherit_topic_context=key.transport == "tg",
         model_selection_origin="infrastructure",
         chat_id=key.chat_id,
@@ -993,7 +815,7 @@ async def named_session_streaming(  # noqa: C901, PLR0911
         timeout_controller=_make_timeout_controller(orch, "normal"),
     )
     if denial := _model_policy_denial(orch, request):
-        ns.status = "idle"
+        orch._named_sessions.release(ns)
         return denial
 
     tag_sent = False
@@ -1006,14 +828,18 @@ async def named_session_streaming(  # noqa: C901, PLR0911
                 tag_sent = True
             await cb.on_text_delta(chunk)
 
-    response = await orch._cli_service.execute_streaming(
-        request,
-        on_text_delta=_tagged_text_delta,
-        on_tool_activity=cb.on_tool_activity,
-        on_system_status=cb.on_system_status,
-        on_reasoning_delta=cb.on_reasoning_delta,
-    )
+    try:
+        response = await orch._cli_service.execute_streaming(
+            request,
+            on_text_delta=_tagged_text_delta,
+            on_tool_activity=cb.on_tool_activity,
+            on_system_status=cb.on_system_status,
+            on_reasoning_delta=cb.on_reasoning_delta,
+        )
 
+    except BaseException:
+        orch._named_sessions.release(ns)
+        raise
     _reg2 = orch._process_registry
     if (
         _reg2.was_aborted(key.chat_id)
@@ -1021,10 +847,10 @@ async def named_session_streaming(  # noqa: C901, PLR0911
         or _reg2.was_interrupted(key.chat_id)
     ):
         _reg2.clear_interrupt(key.chat_id)
-        ns.status = "idle"
+        orch._named_sessions.release(ns)
         return OrchestratorResult(text="")
     if response.is_error:
-        ns.status = "idle"
+        orch._named_sessions.release(ns)
         return OrchestratorResult(text=f"{tag}{t('error.generic', detail=response.result[:500])}")
 
     orch._named_sessions.update_after_response(key.chat_id, session_name, response.session_id or "")

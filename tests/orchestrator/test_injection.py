@@ -26,7 +26,9 @@ def _make_orch(active: Any) -> MagicMock:
         if active
         else SelectedModelTarget("opus", "claude")
     )
-    orch.resolve_silent_session = AsyncMock(return_value=active)
+    orch.topic_context_window = AsyncMock(return_value=None)
+    orch.context_signature.return_value = ""
+    orch._sessions.resolve_session = AsyncMock(return_value=(active, False))
     return orch
 
 

@@ -105,6 +105,7 @@ class SessionData:
     model_origin: str
     preferred_model: str
     previous_binding: dict[str, str]
+    binding_history: list[dict[str, str]]
     provider_models: dict[str, str]
     created_at: str
     last_active: str
@@ -141,6 +142,12 @@ class SessionData:
         self.provider = provider
         self.model = model
         self.preferred_model = _as_str(raw.pop("preferred_model", ""), default="")
+        history = raw.pop("binding_history", [])
+        self.binding_history = (
+            [item for item in history if isinstance(item, dict)]
+            if isinstance(history, list)
+            else []
+        )
         self.previous_binding = {
             k: str(v) for k, v in (_as_mapping(raw.pop("previous_binding", None)) or {}).items()
         }
@@ -239,19 +246,25 @@ class SessionData:
             self.provider_sessions[self.provider] = current
         return current
 
+    def archive_binding(self, provider: str) -> None:
+        bucket = self.provider_sessions.get(provider)
+        if bucket and bucket.session_id:
+            if self.previous_binding:
+                self.binding_history.append(self.previous_binding)
+            self.previous_binding = {
+                "provider": provider,
+                "model": self.provider_models.get(provider, ""),
+                "session_id": bucket.session_id,
+                "context": self.applied_context_effective.get(provider, ""),
+            }
+
     def bind_model(self, provider: str, model: str, preferred_model: str) -> bool:
         """Invalidate incompatible CLI identity in the same write as the binding."""
         if (self.provider, self.model, self.preferred_model) == (provider, model, preferred_model):
             return False
         previous = self.provider_models.get(provider)
         if previous != model:
-            bucket = self.provider_sessions.get(provider)
-            if bucket and bucket.session_id:
-                self.previous_binding = {
-                    "provider": provider,
-                    "model": previous or "",
-                    "session_id": bucket.session_id,
-                }
+            self.archive_binding(provider)
             self.clear_provider_session(provider)
             self.applied_context.pop(provider, None)
             self.applied_context_effective.pop(provider, None)
@@ -344,13 +357,14 @@ class SessionManager:
         session.topic_name = self._topic_name_resolver(session.chat_id, session.topic_id)
         return True
 
-    async def resolve_session(  # noqa: PLR0913
+    async def resolve_session(  # noqa: C901, PLR0913
         self,
         key: SessionKey,
         *,
         provider: str | None = None,
         model: str | None = None,
         preserve_existing_target: bool = False,
+        context_signature: str = "",
         preferred_model: str = "",
         model_origin: str | None = None,
     ) -> tuple[SessionData, bool]:
@@ -377,6 +391,9 @@ class SessionManager:
                     existing.model_origin = model_origin
                     changed = True
                 if self._apply_topic_name(existing):
+                    changed = True
+                if context_signature:
+                    self._apply_context(existing, key, prov, context_signature)
                     changed = True
                 if changed or await asyncio.to_thread(self._raw_entry_missing_model, skey):
                     await self._save(sessions)
@@ -419,6 +436,12 @@ class SessionManager:
                 applied_context=existing.applied_context if existing else {},
                 applied_context_effective=existing.applied_context_effective if existing else {},
             )
+            if existing:
+                new.binding_history = existing.binding_history.copy()
+                if existing.previous_binding and existing.session_id:
+                    new.binding_history.append(existing.previous_binding)
+            if context_signature:
+                self._apply_context(new, key, prov, context_signature)
             sessions[skey] = new
             await self._save(sessions)
             logger.info("Session created provider=%s model=%s", prov, model_name)
@@ -451,34 +474,42 @@ class SessionManager:
             session = sessions.get(key.storage_key)
             if session is None:
                 return "auto", False
-            user = str(key.user_id or key.chat_id)
-            choice = session.context_choices.get(user, "auto")
-            previous = session.applied_context.get(provider, "auto")
-            old_effective = session.applied_context_effective.get(provider)
-            changed = provider == "codex" and (
-                choice != previous
-                or (
-                    old_effective is not None
-                    and bool(effective)
-                    and not effective.endswith(":unknown")
-                    and old_effective != effective
-                )
-                or (
-                    old_effective is None
-                    and bool(effective)
-                    and not effective.endswith(":unknown")
-                    and bool(session.provider_sessions.get(provider))
-                    and bool(session.provider_sessions[provider].session_id)
-                )
-            )
-            if changed:
-                session.clear_provider_session(provider)
-                logger.info("Codex context changed; starting fresh provider session")
-            session.applied_context[provider] = choice
-            if effective and not effective.endswith(":unknown"):
-                session.applied_context_effective[provider] = effective
+            result = self._apply_context(session, key, provider, effective)
             await self._save(sessions)
-            return choice, changed
+            return result
+
+    @staticmethod
+    def _apply_context(
+        session: SessionData, key: SessionKey, provider: str, effective: str
+    ) -> tuple[str, bool]:
+        user = str(key.user_id or key.chat_id)
+        choice = session.context_choices.get(user, "auto")
+        previous = session.applied_context.get(provider, "auto")
+        old_effective = session.applied_context_effective.get(provider)
+        changed = provider == "codex" and (
+            choice != previous
+            or (
+                old_effective is not None
+                and bool(effective)
+                and not effective.endswith(":unknown")
+                and old_effective != effective
+            )
+            or (
+                old_effective is None
+                and bool(effective)
+                and not effective.endswith(":unknown")
+                and bool(session.provider_sessions.get(provider))
+                and bool(session.provider_sessions[provider].session_id)
+            )
+        )
+        if changed:
+            session.archive_binding(provider)
+            session.clear_provider_session(provider)
+            logger.info("Codex context changed; starting fresh provider session")
+        session.applied_context[provider] = choice
+        if effective and not effective.endswith(":unknown"):
+            session.applied_context_effective[provider] = effective
+        return choice, changed
 
     async def get_active(self, key: SessionKey) -> SessionData | None:
         """Return the current session for *key* without creating one."""
@@ -522,6 +553,7 @@ class SessionManager:
                 model_origin=origin,
                 preferred_model=preference,
                 previous_binding=existing.previous_binding if existing else {},
+                binding_history=existing.binding_history if existing else [],
                 provider_sessions={},
                 context_choices=sessions[key.storage_key].context_choices
                 if key.storage_key in sessions

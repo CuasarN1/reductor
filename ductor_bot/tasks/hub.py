@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -310,9 +311,30 @@ class TaskHub:
             memory = path.read_text(encoding="utf-8")
         except (OSError, UnicodeError) as exc:
             raise ValueError(t("model.checkpoint")) from exc
-        _, heading, progress = ("\n" + memory).rpartition("\n## Progress\n")
-        progress = progress.replace("_Update this section as you work._", "").strip()
-        if not heading or not progress:
+        headings = list(re.finditer(r"(?m)^#{1,6}[ \t]+(.+?)\s*$", memory))
+        sections = [i for i, h in enumerate(headings) if h.group(0).strip() == "## Progress"]
+        if len(sections) != 1:
+            raise ValueError(t("model.checkpoint"))
+        index = sections[0]
+        end = headings[index + 1].start() if index + 1 < len(headings) else len(memory)
+        progress = (
+            memory[headings[index].end() : end]
+            .replace("_Update this section as you work._", "")
+            .strip()
+        )
+        entry = self._registry.get(task_id)
+        if (
+            not entry
+            or not any(c.isalnum() for c in progress)
+            or progress
+            in {
+                entry.original_prompt.strip(),
+                entry.prompt_preview.strip(),
+                entry.original_prompt[:500].strip(),
+            }
+            or re.match(r"(?i)original (request|prompt|task)\b", progress)
+            or "</progress>" in progress
+        ):
             raise ValueError(t("model.checkpoint"))
         return progress
 
@@ -363,18 +385,9 @@ class TaskHub:
             msg = f"Task '{task_id}' is already running"
             raise ValueError(msg)
 
-        if fresh_context:
+        if fresh_context and not _routed:
             follow_up = self._continuation(task_id, follow_up)
-        # Reset to running — same entry, same folder, same task_id
-        self._registry.update_status(
-            task_id,
-            "running",
-            completed_at=0.0,
-            error="",
-            result_preview="",
-            last_question="",
-        )
-
+        # Keep the prior result, question and status intact until binding succeeds.
         # Append a short system reminder so the task agent remembers how to
         # communicate (ask_parent, TASKMEMORY, no direct user access).
         taskmemory = self._registry.taskmemory_path(entry.task_id)
@@ -475,7 +488,7 @@ class TaskHub:
                 )
             )
             if fresh_context:
-                self._checkpoint(task_id)
+                follow_up = self._continuation(task_id, follow_up)
             entry = self._registry.bind_execution(
                 task_id,
                 preferred_model=selected.preferred_model,
@@ -711,6 +724,7 @@ class TaskHub:
                     preferred_model=entry.preferred_model,
                     reasoning_effort_override=entry.thinking or None,
                     context_window_override=entry.context_window,
+                    context_signature=entry.context_signature,
                     resume_session=request.resume_session or None,
                 )
             if handler is None:
@@ -778,10 +792,11 @@ class TaskHub:
                 reasoning_effort_override=bound.thinking or None,
                 model_selection_origin="infrastructure" if resuming and saved else origin,
                 context_window_override=bound.context_window,
+                context_signature=bound.context_signature,
                 resume_session=bound.session_id or None,
             )
 
-    async def _run(
+    async def _run(  # noqa: PLR0915
         self,
         entry: TaskEntry,
         prompt: str,
@@ -821,6 +836,15 @@ class TaskHub:
             )
 
             request = await self._bind_task_target(entry, request)
+            if resume_session is not None:
+                self._registry.update_status(
+                    entry.task_id,
+                    "running",
+                    completed_at=0.0,
+                    error="",
+                    result_preview="",
+                    last_question="",
+                )
             binding = False
             entry = self._registry.get(entry.task_id) or entry
             inflight = self._in_flight.get(entry.task_id)
@@ -935,13 +959,14 @@ class TaskHub:
                 if binding and isinstance(exc, ValueError)
                 else "Internal error (check logs)"
             )
-            self._registry.update_status(
-                entry.task_id,
-                "failed",
-                completed_at=time.time(),
-                elapsed_seconds=elapsed,
-                error=error_msg,
-            )
+            if not binding or resume_session is None:
+                self._registry.update_status(
+                    entry.task_id,
+                    "failed",
+                    completed_at=time.time(),
+                    elapsed_seconds=elapsed,
+                    error=error_msg,
+                )
             with contextlib.suppress(Exception):
                 await self._deliver(
                     TaskResult(

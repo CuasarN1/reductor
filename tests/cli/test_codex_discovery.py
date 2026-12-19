@@ -52,7 +52,8 @@ _MODEL_LIST_RESPONSE = json.dumps(
     }
 )
 
-_STDOUT = f"{_INIT_RESPONSE}\n{_MODEL_LIST_RESPONSE}\n"
+_ACCOUNT_RESPONSE = json.dumps({"id": 3, "result": {"account": {"type": "chatgpt"}}})
+_STDOUT = f"{_INIT_RESPONSE}\n{_ACCOUNT_RESPONSE}\n{_MODEL_LIST_RESPONSE}\n"
 
 
 def _mock_process(stdout: str = _STDOUT, returncode: int = 0) -> AsyncMock:
@@ -78,6 +79,18 @@ async def test_discover_models_parses_response() -> None:
     ):
         models = await discover_codex_models()
 
+    requests = [
+        json.loads(line)
+        for call in proc.stdin.write.call_args_list
+        for line in call.args[0].splitlines()
+    ]
+    assert [r["method"] for r in requests] == [
+        "initialize",
+        "initialized",
+        "account/read",
+        "model/list",
+    ]
+    assert requests[-1]["params"]["includeHidden"] is True
     assert len(models) == 2
 
     first = models[0]
@@ -149,3 +162,23 @@ async def test_codex_model_info_is_frozen() -> None:
     )
     with pytest.raises(AttributeError):
         info.id = "changed"  # type: ignore[misc]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        _MODEL_LIST_RESPONSE,
+        _STDOUT.replace(_INIT_RESPONSE, json.dumps({"id": 1, "error": {}})),
+        _STDOUT.replace(_ACCOUNT_RESPONSE, json.dumps({"id": 3, "result": {"account": None}})),
+        _STDOUT.replace('"nextCursor": null', '"nextCursor": "partial"'),
+        _STDOUT.replace('"nextCursor"', '"unknown"'),
+        _STDOUT.replace("gpt-5.1-codex-mini", "gpt-5.2-codex"),
+        _STDOUT.replace('"medium"', "null"),
+    ],
+)
+async def test_discovery_rejects_untrusted_inventory(reply: str) -> None:
+    with (
+        patch("ductor_bot.cli.codex_discovery.which", return_value="/mock/codex"),
+        patch("asyncio.create_subprocess_exec", return_value=_mock_process(reply)),
+    ):
+        assert await discover_codex_models() == []

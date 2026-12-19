@@ -105,6 +105,11 @@ class CLIConfig:
     transcribe_command: str = ""
     video_transcribe_command: str = ""
 
+    def __post_init__(self) -> None:
+        from ductor_bot.cli.param_resolver import execution_parameters
+
+        self.cli_parameters = execution_parameters(self.provider, self.cli_parameters)
+
 
 _CONTAINER_DUCTOR_MOUNT = "/ductor"
 

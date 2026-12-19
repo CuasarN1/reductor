@@ -70,23 +70,20 @@ async def _inject_prompt(  # noqa: PLR0913
             if active and active.model != AUTO_MODEL_SELECTOR
             else None,
         )
+        provider, model = selected.provider, selected.model
+        window = await orch.topic_context_window(key, provider, model)
+        signature = orch.context_signature(provider, model, window)
+        if active:
+            active, _ = await orch._sessions.resolve_session(
+                key,
+                provider=provider,
+                model=model,
+                preferred_model=selected.preferred_model,
+                model_origin=active.model_origin,
+                context_signature=signature,
+            )
     except ValueError as exc:
         return str(exc)
-    provider, model = selected.provider, selected.model
-    window = None
-    if active and (active.model != model or active.provider != provider):
-        active, _ = await orch._sessions.resolve_session(
-            key,
-            provider=provider,
-            model=model,
-            preferred_model=selected.preferred_model,
-            model_origin=active.model_origin,
-        )
-    if active and provider == "codex" and active.session_id:
-        silent = await orch.resolve_silent_session(key, active)
-        if not silent or not silent.session_id:
-            return t("model.pinned_unavailable", model=model)
-        window = silent.window
     request = AgentRequest(
         prompt=prompt,
         chat_id=chat_id,
@@ -101,6 +98,7 @@ async def _inject_prompt(  # noqa: PLR0913
         resume_session=active.session_id or None if active else None,
         reasoning_effort_override=selected.reasoning_effort,
         context_window_override=window,
+        context_signature=signature,
         inherit_topic_context=False,
         timeout_seconds=orch._config.cli_timeout,
     )
@@ -241,6 +239,7 @@ def _interagent_request(
         prompt=prompt,
         provider_override=ns.provider,
         model_override=ns.model,
+        context_signature=ns.context_signature,
         preferred_model=ns.preferred_model,
         reasoning_effort_override=ns.reasoning_effort or None,
         model_selection_origin="infrastructure",

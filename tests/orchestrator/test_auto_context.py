@@ -1084,14 +1084,9 @@ async def test_manual_origin_survives_error_and_recovery(orch: object, recover: 
     assert saved is not None
     assert saved.model_origin == "manual"
     assert saved.model == "gpt-manual"
-    if recover:
-        assert execute.call_count == 2
-        assert execute.call_args_list[1][0][0].model_override == "gpt-manual"
-        assert execute.call_args_list[1][0][0].resume_session is None
-    else:
-        assert execute.call_count == 1
-        await normal(orch, key, "second")
-        assert execute.call_args_list[1][0][0].model_override == "gpt-manual"
+    assert execute.call_count == 1
+    await normal(orch, key, "second")
+    assert execute.call_args_list[1][0][0].model_override == "gpt-manual"
 
 
 async def test_manual_pin_disappearing_during_recovery_preserves_history(orch: object) -> None:
@@ -1130,8 +1125,7 @@ async def test_manual_pin_disappearing_during_recovery_preserves_history(orch: o
     execute = AsyncMock(side_effect=disappear)
     object.__setattr__(orch._cli_service, "execute", execute)
     result = await normal(orch, key, "continue")
-    assert "gpt-manual" in result.text
-    assert "/model" in result.text
+    assert "Verify" in result.text
     assert execute.call_count == 1
     saved = await orch._sessions.get_active(key)
     assert saved is not None

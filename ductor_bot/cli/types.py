@@ -88,6 +88,7 @@ class AgentRequest:
     model_notice: str = ""
     # A replacement must remain authorized for the original preference too.
     preferred_model: str = ""
+    context_signature: str = ""
 
 
 @dataclass(frozen=True, slots=True)

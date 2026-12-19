@@ -150,6 +150,7 @@ class NamedSession:
     context_signature: str = ""
     preferred_model: str = ""
     previous_session_id: str = ""
+    binding_history: tuple[dict[str, str], ...] = ()
 
 
 def _session_from_dict(data: dict[str, Any]) -> NamedSession:
@@ -171,6 +172,7 @@ def _session_from_dict(data: dict[str, Any]) -> NamedSession:
         context_window=data.get("context_window"),
         context_signature=str(data.get("context_signature", "")),
         preferred_model=str(data.get("preferred_model", "")),
+        binding_history=tuple(data.get("binding_history", [])),
         previous_session_id=str(data.get("previous_session_id", "")),
     )
 
@@ -287,6 +289,19 @@ class NamedSessionRegistry:
                 signature if changed or not session.context_signature else session.context_signature
             ),
             session_id="" if changed else session.session_id,
+            binding_history=session.binding_history
+            + (
+                (
+                    {
+                        "model": session.model,
+                        "provider": session.provider,
+                        "session_id": session.session_id,
+                        "context": session.context_signature,
+                    },
+                )
+                if changed and session.session_id
+                else ()
+            ),
             previous_session_id=(
                 session.session_id
                 if changed and session.session_id
@@ -296,7 +311,13 @@ class NamedSessionRegistry:
             last_prompt=prompt[:4000],
         )
         updated = {**self._sessions, key: bound}
-        data = {"sessions": [asdict(ns) for ns in updated.values() if ns.status != "ended"]}
+        data = {
+            "sessions": [
+                {**asdict(ns), "binding_history": list(ns.binding_history)}
+                for ns in updated.values()
+                if ns.status != "ended"
+            ]
+        }
         try:
             atomic_json_save(self._path, data, durable=True)
         except OSError:
@@ -353,6 +374,12 @@ class NamedSessionRegistry:
             self._persist()
             logger.info("All named sessions ended chat=%d count=%d", chat_id, count)
         return count
+
+    def release(self, session: NamedSession) -> None:
+        """Release only this dispatch's running marker, including spawn failures."""
+        if self.get(session.chat_id, session.name) is session and session.status == "running":
+            session.status = "idle"
+            self._persist()
 
     def update_after_response(
         self,

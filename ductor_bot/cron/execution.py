@@ -14,7 +14,7 @@ from shutil import which
 from ductor_bot.cli.codex_events import parse_codex_jsonl
 from ductor_bot.cli.gemini_events import parse_gemini_json
 from ductor_bot.cli.gemini_utils import find_gemini_cli
-from ductor_bot.cli.param_resolver import TaskExecutionConfig
+from ductor_bot.cli.param_resolver import TaskExecutionConfig, execution_parameters
 from ductor_bot.infra.platform import CREATION_FLAGS as _CREATION_FLAGS
 from ductor_bot.infra.process_tree import force_kill_process_tree
 from ductor_bot.infra.strict_proxy import child_environment
@@ -128,7 +128,7 @@ def _build_claude_cmd(exec_config: TaskExecutionConfig, prompt: str) -> OneShotC
         "--no-session-persistence",
     ]
     # Add extra CLI parameters
-    cmd.extend(exec_config.cli_parameters)
+    cmd.extend(execution_parameters(exec_config.provider, exec_config.cli_parameters))
     cmd += ["--", prompt]
     return OneShotCommand(cmd=cmd)
 
@@ -150,7 +150,7 @@ def _build_gemini_cmd(exec_config: TaskExecutionConfig, prompt: str) -> OneShotC
     if exec_config.permission_mode == "bypassPermissions":
         cmd += ["--approval-mode", "yolo"]
 
-    cmd.extend(exec_config.cli_parameters)
+    cmd.extend(execution_parameters(exec_config.provider, exec_config.cli_parameters))
     return OneShotCommand(cmd=cmd, stdin_input=prompt.encode())
 
 
@@ -169,12 +169,11 @@ def _build_codex_cmd(exec_config: TaskExecutionConfig, prompt: str) -> OneShotCo
 
     cmd += ["--model", exec_config.model]
 
-    # Add reasoning effort (if not default)
-    if exec_config.reasoning_effort and exec_config.reasoning_effort != "medium":
+    if exec_config.reasoning_effort and exec_config.reasoning_effort != "default":
         cmd += ["-c", f"model_reasoning_effort={exec_config.reasoning_effort}"]
 
     # Add extra CLI parameters
-    cmd.extend(exec_config.cli_parameters)
+    cmd.extend(execution_parameters(exec_config.provider, exec_config.cli_parameters))
 
     cmd += ["--", prompt]
     return OneShotCommand(cmd=cmd)

@@ -34,40 +34,81 @@ def find_gemini_cli() -> str:
 
 
 def find_gemini_cli_js() -> str | None:
-    """Find the Gemini CLI's ``index.js`` via ``npm root -g``.
-
-    Returns the absolute path to ``index.js``, or ``None`` if not found.
-    """
-    npm_path = which("npm")
-    if npm_path:
-        try:
-            root = subprocess.check_output(
-                [npm_path, "root", "-g"],
-                text=True,
-                encoding="utf-8",
-                stderr=subprocess.DEVNULL,
-                creationflags=_CREATION_FLAGS,
-            ).strip()
-            candidate = _gemini_index_from_node_modules_root(Path(root))
-            if candidate.is_file():
-                return str(candidate)
-        except (subprocess.SubprocessError, OSError):
-            pass
-
-    # Fallback for service environments where npm isn't on PATH but gemini is
-    # installed under an NVM node version.
+    """Use only the entrypoint of the CLI selected for execution."""
     try:
         cli_path = Path(find_gemini_cli())
         cli_path = cli_path.resolve()
-    except FileNotFoundError:
-        return None
     except OSError:
-        pass
-
-    for candidate in _gemini_index_candidates_from_cli_path(cli_path):
-        if candidate.is_file():
-            return str(candidate)
+        return None
+    if cli_path.suffix in {".js", ".mjs", ".cjs"} and cli_path.is_file():
+        return str(cli_path)
+    # A wrapper may select a different package/version. Execute it directly.
     return None
+
+
+def active_gemini_package() -> tuple[Path, Path, str] | None:
+    """Only trust a versioned package whose declared binary resolves to PATH."""
+    try:
+        binary = Path(find_gemini_cli()).resolve(strict=True)
+        for root in binary.parents:
+            manifest = root / "package.json"
+            if not manifest.is_file():
+                continue
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+            if not isinstance(data, dict) or data.get("name") != "@google/gemini-cli":
+                continue
+            version = data.get("version")
+            entry = data.get("bin")
+            if isinstance(entry, dict):
+                entry = entry.get("gemini")
+            if (
+                isinstance(version, str)
+                and version.strip()
+                and isinstance(entry, str)
+                and (root / entry).resolve(strict=True) == binary
+            ):
+                return binary, root, version
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return None
+
+
+def _active_gemini_models() -> frozenset[str]:
+    package = active_gemini_package()
+    if package is None:
+        return frozenset()
+    _, root, _ = package
+    bundle = root / "bundle"
+    core = root / "node_modules/@google/gemini-cli-core/dist/src/config/models.js"
+    try:
+        if not bundle.is_dir():
+            if core.is_file() and core.resolve().is_relative_to(root):
+                return _discover_models_via_node(core)
+            return frozenset()
+        if core.exists() or bundle.is_symlink():
+            return frozenset()
+        return _verified_bundle(bundle)
+    except (OSError, ValueError, RuntimeError):
+        return frozenset()
+
+
+def _verified_bundle(bundle: Path) -> frozenset[str]:
+    found: set[str] = set()
+    for path in bundle.iterdir():
+        if path.suffix != ".js":
+            continue
+        if path.is_symlink():
+            return frozenset()
+        content = path.read_text(encoding="utf-8")
+        definitions = re.findall(r"\bVALID_GEMINI_MODELS\s*=(?!=)", content)
+        if not definitions:
+            continue
+        if found or len(definitions) != 1:
+            return frozenset()
+        found = _extract_models_from_valid_set(content)
+        if not found:
+            return frozenset()
+    return frozenset(found)
 
 
 def discover_gemini_models(*, require_complete: bool = False) -> frozenset[str]:
@@ -82,12 +123,10 @@ def discover_gemini_models(*, require_complete: bool = False) -> frozenset[str]:
        chunks as ``VALID_GEMINI_MODELS = new Set([...])`` referencing
        ``const`` identifiers defined in the same file.
     """
+    if require_complete:
+        return _active_gemini_models()
     for models_js in _gemini_models_js_candidates():
-        if require_complete:
-            # Regex hits in arbitrary source text cannot establish absence.
-            models = _discover_models_via_node(models_js) if models_js.is_file() else frozenset()
-        else:
-            models = _discover_models_from_models_js(models_js)
+        models = _discover_models_from_models_js(models_js)
         if models:
             return models
     for bundle_js in _gemini_bundle_candidates():
@@ -402,10 +441,10 @@ def _extract_models_from_valid_set(content: str) -> set[str]:
         ident_re = re.compile(
             r"\b" + re.escape(ident) + r"""\s*=\s*['"]((?:auto-)?gemini-[\w.\-]+)['"]"""
         )
-        match = ident_re.search(content)
-        if not match:
+        values = ident_re.findall(content)
+        if len(values) != 1:
             return set()
-        found.add(match.group(1))
+        found.add(values[0])
     return found
 
 

@@ -7,6 +7,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 from dataclasses import dataclass
 from shutil import which
 
@@ -28,10 +29,11 @@ _LIST_MSG = json.dumps(
         "jsonrpc": "2.0",
         "method": "model/list",
         "id": 2,
-        "params": {},
+        "params": {"includeHidden": True},
     }
 )
-_INPUT = f"{_INIT_MSG}\n{_LIST_MSG}\n"
+_INITIALIZED = json.dumps({"method": "initialized"})
+_ACCOUNT = json.dumps({"method": "account/read", "id": 3, "params": {"refreshToken": False}})
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +50,7 @@ class CodexModelInfo:
     context_window: int | None = None
     max_context_window: int | None = None
     effective_context_window_percent: int | None = None
+    hidden: bool = False
 
 
 DISCOVERY_TIMEOUT = 30.0
@@ -65,7 +68,7 @@ async def discover_codex_models(*, deadline: float = DISCOVERY_TIMEOUT) -> list[
         return []
 
     process: asyncio.subprocess.Process | None = None
-    lines: list[str] = []
+    models: list[CodexModelInfo] = []
 
     try:
         process = await asyncio.create_subprocess_exec(
@@ -81,22 +84,10 @@ async def discover_codex_models(*, deadline: float = DISCOVERY_TIMEOUT) -> list[
             logger.warning("Codex app-server spawned without pipes")
             return []
 
-        process.stdin.write(_INPUT.encode())
-        await process.stdin.drain()
-        # Keep stdin open while reading; closing early can terminate app-server
-        # before it sends the model/list response.
-
         async with asyncio.timeout(deadline):
-            while True:
-                line_bytes = await process.stdout.readline()
-                if not line_bytes:
-                    break
-                line = line_bytes.decode(errors="replace")
-                lines.append(line)
-                with contextlib.suppress(json.JSONDecodeError):
-                    msg = json.loads(line)
-                    if isinstance(msg, dict) and msg.get("id") == 2:
-                        break
+            models = await _conversation(process.stdout, process.stdin)
+    except (ValueError, UnicodeError):
+        return []
     except TimeoutError:
         logger.warning("Codex discovery timeout after %.0fs", deadline)
         return []
@@ -110,8 +101,34 @@ async def discover_codex_models(*, deadline: float = DISCOVERY_TIMEOUT) -> list[
                     process.stdin.close()
             await _kill_process(process)
 
-    models = _parse_response("".join(lines))
     logger.info("Codex discovery found %d models", len(models))
+    return models
+
+
+async def _conversation(
+    reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+) -> list[CodexModelInfo]:
+    models: list[CodexModelInfo] = []
+    # One subprocess and one ordered conversation. Do not retain account data.
+    for request, expected in (
+        (_INIT_MSG, 1),
+        (f"{_INITIALIZED}\n{_ACCOUNT}", 3),
+        (_LIST_MSG, 2),
+    ):
+        writer.write((request + "\n").encode())
+        await writer.drain()
+        while True:
+            line = await reader.readline()
+            if not line:
+                return []
+            msg = json.loads(line)
+            if isinstance(msg, dict) and "method" in msg and "id" not in msg:
+                continue
+            if not _success(msg, expected):
+                return []
+            if expected == 2:
+                models = _inventory(msg["result"])
+            break
     return models
 
 
@@ -123,32 +140,75 @@ async def _kill_process(process: asyncio.subprocess.Process) -> None:
         await asyncio.wait_for(process.wait(), timeout=0.2)
 
 
+def _success(msg: object, expected: int) -> bool:
+    if (
+        not isinstance(msg, dict)
+        or type(msg.get("id")) is not int
+        or msg["id"] != expected
+        or "error" in msg
+        or not isinstance(msg.get("result"), dict)
+    ):
+        return False
+    result = msg["result"]
+    if expected == 1:
+        agent = result.get("userAgent")
+        return isinstance(agent, str) and bool(agent.strip())
+    if expected == 3:
+        account = result.get("account")
+        return isinstance(account, dict) and account.get("type") in (
+            "chatgpt",
+            "apiKey",
+            "chatgptAuthTokens",
+        )
+    return expected == 2
+
+
 def _parse_response(raw: str) -> list[CodexModelInfo]:
-    """Parse JSON-RPC stdout lines for the model/list response."""
-    for line in raw.strip().splitlines():
-        try:
-            msg = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(msg, dict) or msg.get("id") != 2:
-            continue
-        result = msg.get("result")
-        if msg.get("error") or not isinstance(result, dict) or result.get("nextCursor"):
-            # Never infer retirement from a failed or partial inventory.
+    """Validate a captured conversation with the same checks as streaming discovery."""
+    try:
+        replies = [json.loads(line) for line in raw.splitlines() if line.strip()]
+    except ValueError:
+        return []
+    replies = [m for m in replies if not (isinstance(m, dict) and "method" in m and "id" not in m)]
+    if len(replies) != 3 or not all(
+        _success(m, i) for m, i in zip(replies, (1, 3, 2), strict=True)
+    ):
+        return []
+    return _inventory(replies[-1]["result"])
+
+
+def _inventory(result: dict[str, object]) -> list[CodexModelInfo]:
+    data = result.get("data")
+    if result.get("nextCursor", False) is not None or not isinstance(data, list):
+        return []
+    models = []
+    seen: set[str] = set()
+    for entry in data:
+        if not isinstance(entry, dict):
             return []
-        data = result.get("data")
-        if not isinstance(data, list) or not all(
-            isinstance(m, dict)
-            and isinstance(m.get("id"), str)
-            and m["id"]
-            and not any(c.isspace() for c in m["id"])
-            for m in data
+        name = entry.get("id")
+        efforts = entry.get("supportedReasoningEfforts")
+        if (
+            not isinstance(name, str)
+            or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._/-]*", name)
+            or name in seen
+            or entry.get("model", name) != name
+            or not all(
+                isinstance(entry.get(k, False), bool)
+                for k in ("isDefault", "isRecommended", "recommended", "hidden")
+            )
+            or not isinstance(efforts, list)
+            or any(
+                not isinstance(item, dict)
+                or item.get("reasoningEffort")
+                not in ("none", "minimal", "low", "medium", "high", "xhigh")
+                for item in efforts
+            )
         ):
             return []
-        return [_parse_model(m) for m in data]
-
-    logger.warning("No model/list response found in codex app-server output")
-    return []
+        seen.add(name)
+        models.append(_parse_model(entry))
+    return models
 
 
 def _parse_model(entry: dict[str, object]) -> CodexModelInfo:
@@ -162,6 +222,7 @@ def _parse_model(entry: dict[str, object]) -> CodexModelInfo:
         and e["reasoningEffort"]
     )
     return CodexModelInfo(
+        hidden=entry.get("hidden") is True,
         id=str(entry.get("id", "")),
         display_name=str(entry.get("displayName", "")),
         description=str(entry.get("description", "")),

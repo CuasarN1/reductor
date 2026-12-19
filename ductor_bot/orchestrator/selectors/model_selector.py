@@ -400,17 +400,22 @@ async def switch_model(  # noqa: C901, PLR0911, PLR0912, PLR0915
             return reasoning_denied_text(reasoning_effort)
         try:
             target = orch._providers.resolve_preference(
-                SelectedModelTarget(effective_model, new_provider, reasoning_effort), user_id
+                SelectedModelTarget(effective_model, new_provider, reasoning_effort),
+                user_id,
+                context_choice=await orch.context_choice(key),
             )
         except ValueError as exc:
             return str(exc)
         if target.preferred_model:
+            window = await orch.topic_context_window(key, target.provider, target.model)
+            signature = orch.context_signature(target.provider, target.model, window)
             # This is a local recovery binding, never a global config change.
             await orch._sessions.resolve_session(
                 key,
                 provider=target.provider,
                 model=target.model,
                 preferred_model=target.preferred_model,
+                context_signature=signature,
                 model_origin="manual",
             )
             return t("model.replaced", old=model_id, new=target.model)

@@ -71,7 +71,7 @@ class TestFindGeminiCliJs:
             ),
         ):
             result = find_gemini_cli_js()
-            assert result == str(index_js)
+            assert result is None
 
     def test_not_found_no_npm(self, tmp_path: Path) -> None:
         with (
@@ -115,7 +115,7 @@ class TestFindGeminiCliJs:
             patch("ductor_bot.cli.gemini_utils.which", return_value=None),
             patch("ductor_bot.cli.gemini_utils.Path.home", return_value=tmp_path),
         ):
-            assert find_gemini_cli_js() == str(index_js)
+            assert find_gemini_cli_js() is None
 
     def test_found_from_windows_npm_layout(self, tmp_path: Path) -> None:
         appdata = tmp_path / "AppData" / "Roaming"
@@ -133,7 +133,7 @@ class TestFindGeminiCliJs:
             patch("ductor_bot.cli.gemini_utils.is_windows", return_value=True),
             patch.dict("os.environ", {"APPDATA": str(appdata)}, clear=False),
         ):
-            assert find_gemini_cli_js() == str(index_js)
+            assert find_gemini_cli_js() is None
 
 
 class TestDiscoverGeminiModels:
@@ -288,3 +288,34 @@ class TestCreateSystemPromptFile:
             assert "Extra context" in content
         finally:
             Path(path).unlink(missing_ok=True)
+
+
+async def test_verified_gemini_inventory_follows_binary_and_version(tmp_path: Path) -> None:
+    from ductor_bot.cli import gemini_utils
+    from ductor_bot.cli.gemini_cache import GeminiModelCache
+
+    for name in ("active", "stale"):
+        root = tmp_path / name / "@google/gemini-cli"
+        (root / "bundle").mkdir(parents=True)
+        (root / "package.json").write_text(
+            '{"name":"@google/gemini-cli","bin":{"gemini":"bundle/index.js"},"version":"1"}'
+        )
+        (root / "bundle/index.js").write_text(
+            f'const M="gemini-{name}"; const VALID_GEMINI_MODELS=new Set([M]);'
+        )
+    active = tmp_path / "active/@google/gemini-cli"
+    cli = tmp_path / "gemini"
+    cli.symlink_to(active / "bundle/index.js")
+    with (
+        patch.object(gemini_utils, "find_gemini_cli", return_value=str(cli)),
+        patch.object(gemini_utils, "_npm_global_root", return_value=tmp_path / "stale"),
+    ):
+        cache = await GeminiModelCache.load_or_refresh(tmp_path / "models.json", force_refresh=True)
+        assert cache.verified
+        assert cache.models == ("gemini-active",)
+        assert find_gemini_cli_js() == str(cli.resolve())
+        (active / "bundle/other.js").write_text(
+            'const M="gemini-stale"; const VALID_GEMINI_MODELS=new Set([M]);'
+        )
+        assert not cache.verified
+        assert not discover_gemini_models(require_complete=True)

@@ -81,6 +81,7 @@ class TaskEntry:
     context_signature: str = ""
     preferred_model: str = ""
     previous_session_id: str = ""
+    binding_history: tuple[dict[str, str], ...] = ()
 
     def to_dict(self) -> dict[str, object]:
         d: dict[str, object] = {
@@ -117,6 +118,7 @@ class TaskEntry:
             "context_signature": self.context_signature,
             "preferred_model": self.preferred_model,
             "previous_session_id": self.previous_session_id,
+            "binding_history": list(self.binding_history),
         }
         if self.thread_id is not None:
             d["thread_id"] = self.thread_id
@@ -159,6 +161,7 @@ class TaskEntry:
             inherit_context=bool(d.get("inherit_context", False)),
             context_signature=str(d.get("context_signature", "")),
             preferred_model=str(d.get("preferred_model", "")),
+            binding_history=tuple(d.get("binding_history", [])),
             previous_session_id=str(d.get("previous_session_id", "")),
         )
 
