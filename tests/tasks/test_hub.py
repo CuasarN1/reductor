@@ -907,7 +907,9 @@ class TestResume:
         hub = self._hub(registry, tmp_path)
         entry = registry.create(_submit(), "", "")
         registry.update_status(entry.task_id, "done", session_id="sess-1")
-        registry.taskmemory_path(entry.task_id).write_text("# Task\n## Progress\nReady for review")
+        registry.taskmemory_path(entry.task_id).write_text(
+            "# Task\n## Progress\nCompleted initial file review\nNext verify the results"
+        )
         hub.resume(entry.task_id, "follow up")
         await asyncio.sleep(0.1)
         saved = registry.get(entry.task_id)

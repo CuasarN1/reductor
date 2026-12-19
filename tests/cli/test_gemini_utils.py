@@ -290,7 +290,7 @@ class TestCreateSystemPromptFile:
             Path(path).unlink(missing_ok=True)
 
 
-async def test_verified_gemini_inventory_follows_binary_and_version(tmp_path: Path) -> None:
+async def test_gemini_hints_follow_active_binary_but_cannot_prove_absence(tmp_path: Path) -> None:
     from ductor_bot.cli import gemini_utils
     from ductor_bot.cli.gemini_cache import GeminiModelCache
 
@@ -311,7 +311,7 @@ async def test_verified_gemini_inventory_follows_binary_and_version(tmp_path: Pa
         patch.object(gemini_utils, "_npm_global_root", return_value=tmp_path / "stale"),
     ):
         cache = await GeminiModelCache.load_or_refresh(tmp_path / "models.json", force_refresh=True)
-        assert cache.verified
+        assert not cache.verified
         assert cache.models == ("gemini-active",)
         assert find_gemini_cli_js() == str(cli.resolve())
         (active / "bundle/other.js").write_text(

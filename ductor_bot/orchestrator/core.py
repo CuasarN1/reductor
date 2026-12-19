@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from ductor_bot.background import (
@@ -333,7 +333,10 @@ class Orchestrator:
         try:
             target = self._providers.resolve_preference(
                 SelectedModelTarget(
-                    current.model, current.provider, preferred_model=current.preferred_model
+                    current.model,
+                    current.provider,
+                    preferred_model=current.preferred_model,
+                    automatic_model=current.model_origin in ("policy", "automatic"),
                 ),
                 subject_id_for_key(key),
             )
@@ -495,6 +498,14 @@ class Orchestrator:
             ):
                 raise ValueError(t("model.pinned_unavailable", model=selected.preferred_model))
             current = self._providers.resolve_preference(selected, user_id)
+            if reason := self._providers.inventory_denial(
+                current.provider,
+                current.model,
+                current.reasoning_effort or self._config.reasoning_effort,
+                pending_preference=current.preferred_model,
+                automatic_model=current.automatic_model,
+            ):
+                raise ValueError(reason)
             denial = request_policy_denial(
                 self._config,
                 user_id,
@@ -598,7 +609,7 @@ class Orchestrator:
                     else efforts[0]
                 )
             logger.info("Automatic execution target provider=%s model=%s", *pair)
-            return SelectedModelTarget(item.model, item.provider, effort)
+            return SelectedModelTarget(item.model, item.provider, effort, automatic_model=True)
         return None
 
     async def select_execution_target(  # noqa: C901, PLR0912
@@ -644,7 +655,9 @@ class Orchestrator:
                 provider_for=self.models.provider_for,
             )
         if fallback is None or not self._providers.is_available_model(
-            fallback.provider, fallback.model
+            fallback.provider,
+            fallback.model,
+            include_hidden=session_target is not None and not session_target.automatic_model,
         ):
             fallback = self.automatic_default_target(key)
         router = self._config.model_policy.router
@@ -773,7 +786,12 @@ class Orchestrator:
                 )
             if not model or self.models.provider_for(model) != provider:
                 raise ValueError(t("model.pinned_unavailable", model=model or provider))
-            pinned = SelectedModelTarget(model, provider, reasoning_effort_override)
+            pinned = SelectedModelTarget(
+                model,
+                provider,
+                reasoning_effort_override,
+                automatic_model=not model_override or model_override == AUTO_MODEL_SELECTOR,
+            )
 
         # Apply the topic contract before choosing among substitutes.
         preference = pinned
@@ -787,7 +805,9 @@ class Orchestrator:
             and preference.provider == "codex"
             and self._providers.has_verified_inventory("codex")
             and not self._providers.is_available_model(
-                "codex", preference.preferred_model or preference.model
+                "codex",
+                preference.preferred_model or preference.model,
+                include_hidden=not preference.automatic_model,
             )
         ):
             pinned = self._providers.resolve_preference(
@@ -801,14 +821,12 @@ class Orchestrator:
             selected = await self.select_execution_target(key, prompt, session_target=pinned)
         if selected is None or not selected.model or selected.model == AUTO_MODEL_SELECTOR:
             raise ValueError(t("model.pinned_unavailable", model=self._config.model))
+        selected = replace(
+            selected, automatic_model=preference.automatic_model if preference else True
+        )
         if selected.provider == "codex" and reasoning_effort_override:
             selected = self._providers.resolve_preference(
-                SelectedModelTarget(
-                    selected.model,
-                    selected.provider,
-                    reasoning_effort_override,
-                    selected.preferred_model,
-                ),
+                replace(selected, reasoning_effort=reasoning_effort_override),
                 user_id,
             )
 
@@ -1184,6 +1202,7 @@ class Orchestrator:
                 ns.provider,
                 ns.reasoning_effort or None,
                 ns.preferred_model,
+                ns.automatic_model,
             ),
         )
         window = await self.topic_context_window(key, selected.provider, selected.model)
@@ -1231,6 +1250,7 @@ class Orchestrator:
             prompt,
             reasoning_effort=selected.reasoning_effort or "",
             preferred_model=selected.preferred_model,
+            automatic_model=selected.automatic_model,
             user_id=request.user_id,
             context_window=context_window,
             context_signature=self.context_signature(
@@ -1252,6 +1272,7 @@ class Orchestrator:
             provider_override=selected.provider,
             model_override=selected.model,
             preferred_model=selected.preferred_model,
+            automatic_model=selected.automatic_model,
         )
         try:
             task_id = self._observers.background.submit(sub, None)
@@ -1311,6 +1332,7 @@ class Orchestrator:
             provider_override=ns.provider,
             model_override=ns.model,
             preferred_model=ns.preferred_model,
+            automatic_model=ns.automatic_model,
         )
         try:
             return self._observers.background.submit(sub, None)

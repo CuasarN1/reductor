@@ -49,6 +49,7 @@ class TaskRegistry:
                 continue
             if entry.status == "running":
                 entry.status = "failed"
+                entry.interrupted = True
                 entry.error = "Bot restarted while task was running. " + t("model.checkpoint")
                 logger.info("Downgraded stale running task %s to failed", entry.task_id)
             self._entries[entry.task_id] = entry
@@ -111,6 +112,7 @@ class TaskRegistry:
         session_id: str,
         status: str,
         preferred_model: str = "",
+        automatic_model: bool = False,
     ) -> TaskEntry:
         """Durably commit one complete task execution identity in a single save."""
         current = self._entries.get(task_id)
@@ -143,6 +145,7 @@ class TaskRegistry:
             inherit_context=inherit_context,
             session_id=session_id,
             preferred_model=preferred_model,
+            automatic_model=automatic_model,
             binding_history=current.binding_history
             + (
                 (
@@ -227,6 +230,7 @@ class TaskRegistry:
             inherit_context=submit.inherit_context,
             context_signature=submit.context_signature,
             preferred_model=submit.preferred_model,
+            automatic_model=submit.automatic_model,
         )
         self._entries[task_id] = entry
 
@@ -374,9 +378,9 @@ After asking, finish your current work — you will be resumed with the answer.
 
 Path: `{taskmemory_path}`
 
-Update after completing your work:
-- What you did and key decisions
-- Results, file paths, or findings
+Under `## Progress` maintain exactly two lines starting with `Completed` and
+`Next`. Describe verified actions and external effects on the first line and
+the next safe step on the second. Use separate headings for other notes.
 """
 
 

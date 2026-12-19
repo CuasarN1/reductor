@@ -131,7 +131,10 @@ async def _prepare_normal(  # noqa: C901, PLR0912
         )
     ):
         session_target = SelectedModelTarget(
-            active.model, active.provider, preferred_model=active.preferred_model
+            active.model,
+            active.provider,
+            preferred_model=active.preferred_model,
+            automatic_model=active.model_origin in ("policy", "automatic"),
         )
     selected = await orch.resolve_policy_execution_target(
         key,
@@ -210,6 +213,7 @@ async def _prepare_normal(  # noqa: C901, PLR0912
     request = AgentRequest(
         prompt=prompt,
         preferred_model=selected.preferred_model,
+        automatic_model=selected.automatic_model,
         model_notice=(
             t(
                 "model.replaced",
@@ -250,6 +254,7 @@ async def _update_session(
 ) -> None:
     """Store the real CLI session_id and update metrics."""
     if response.session_id and response.session_id != session.session_id:
+        session.archive_binding(session.provider)
         logger.info(
             "Session ID updated: %s -> %s",
             session.session_id[:8] if session.session_id else "<new>",
@@ -704,6 +709,7 @@ async def named_session_flow(  # noqa: PLR0911
         prompt=text,
         model_override=ns.model,
         preferred_model=ns.preferred_model,
+        automatic_model=ns.automatic_model,
         provider_override=ns.provider,
         reasoning_effort_override=ns.reasoning_effort or None,
         context_window_override=ns.context_window,
@@ -775,6 +781,7 @@ async def named_session_streaming(  # noqa: C901, PLR0911
         prompt=text,
         model_override=ns.model,
         preferred_model=ns.preferred_model,
+        automatic_model=ns.automatic_model,
         provider_override=ns.provider,
         reasoning_effort_override=ns.reasoning_effort or None,
         context_window_override=ns.context_window,
@@ -887,6 +894,7 @@ async def heartbeat_flow(
         prompt=effective_prompt,
         model_override=current.target.model,
         preferred_model=current.target.preferred_model,
+        automatic_model=current.target.automatic_model,
         provider_override=current.target.provider,
         reasoning_effort_override=current.target.reasoning_effort,
         context_window_override=current.window,

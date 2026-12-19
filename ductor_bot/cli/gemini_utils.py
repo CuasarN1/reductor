@@ -87,12 +87,12 @@ def _active_gemini_models() -> frozenset[str]:
             return frozenset()
         if core.exists() or bundle.is_symlink():
             return frozenset()
-        return _verified_bundle(bundle)
+        return _bundle_hints(bundle)
     except (OSError, ValueError, RuntimeError):
         return frozenset()
 
 
-def _verified_bundle(bundle: Path) -> frozenset[str]:
+def _bundle_hints(bundle: Path) -> frozenset[str]:
     found: set[str] = set()
     for path in bundle.iterdir():
         if path.suffix != ".js":
@@ -111,7 +111,9 @@ def _verified_bundle(bundle: Path) -> frozenset[str]:
     return frozenset(found)
 
 
-def discover_gemini_models(*, require_complete: bool = False) -> frozenset[str]:
+def discover_gemini_models(
+    *, require_complete: bool = False, active_only: bool = False
+) -> frozenset[str]:
     """Discover Gemini models from the installed Gemini CLI config files.
 
     Two layouts are supported:
@@ -124,6 +126,9 @@ def discover_gemini_models(*, require_complete: bool = False) -> frozenset[str]:
        ``const`` identifiers defined in the same file.
     """
     if require_complete:
+        # Even the active package may mutate its exported set at runtime.
+        return frozenset()
+    if active_only:
         return _active_gemini_models()
     for models_js in _gemini_models_js_candidates():
         models = _discover_models_from_models_js(models_js)

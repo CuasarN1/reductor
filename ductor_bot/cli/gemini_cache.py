@@ -29,13 +29,18 @@ class GeminiModelCache(BaseModelCache):
 
     discovered: bool = field(default=True, compare=False)
 
+    @property
+    def verified(self) -> bool:
+        """Package exports and literals are display hints, never proof of absence."""
+        return False
+
     @classmethod
     def _provider_name(cls) -> str:
         return "Gemini"
 
     @classmethod
     async def _discover(cls) -> tuple[str, ...]:
-        discovered = await asyncio.to_thread(discover_gemini_models, require_complete=True)
+        discovered = await asyncio.to_thread(discover_gemini_models, active_only=True)
         return tuple(sorted(discovered))
 
     @classmethod

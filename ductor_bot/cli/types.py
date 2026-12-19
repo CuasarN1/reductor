@@ -88,6 +88,7 @@ class AgentRequest:
     model_notice: str = ""
     # A replacement must remain authorized for the original preference too.
     preferred_model: str = ""
+    automatic_model: bool = False
     context_signature: str = ""
 
 

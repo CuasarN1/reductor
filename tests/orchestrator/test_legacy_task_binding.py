@@ -152,7 +152,9 @@ async def test_concurrent_blank_binding_persists_once_before_requests(
 ) -> None:
     _orch, hub, registry, _cli = _setup(workspace, tmp_path, _cache("gpt-new"))
     entry = registry.create(_submit(), "", "")
-    registry.taskmemory_path(entry.task_id).write_text("# Task\n## Progress\nReady for review")
+    registry.taskmemory_path(entry.task_id).write_text(
+        "# Task\n## Progress\nCompleted initial file review\nNext verify the results"
+    )
     route = AsyncMock(return_value=await hub._route_handlers["main"](_submit(), None))
     hub.set_route_handler("main", route)
     requests = await asyncio.gather(
@@ -174,7 +176,9 @@ async def test_legacy_recovery_without_id_resolves_fresh_target(
 ) -> None:
     _orch, hub, registry, cli = _setup(workspace, tmp_path, _cache("gpt-new"))
     entry = registry.create(_submit(), "", "")
-    registry.taskmemory_path(entry.task_id).write_text("# Task\n## Progress\nReady for review")
+    registry.taskmemory_path(entry.task_id).write_text(
+        "# Task\n## Progress\nCompleted initial file review\nNext verify the results"
+    )
     registry.update_status(entry.task_id, "failed")
     hub.resume(entry.task_id, "retry")
     await asyncio.sleep(0.1)
@@ -264,7 +268,9 @@ async def test_routed_resume_of_legacy_blank_entry_starts_fresh(
 ) -> None:
     _orch, hub, registry, cli = _setup(workspace, tmp_path, _cache("gpt-new"))
     entry = registry.create(_submit(), "", "")
-    registry.taskmemory_path(entry.task_id).write_text("# Task\n## Progress\nReady for review")
+    registry.taskmemory_path(entry.task_id).write_text(
+        "# Task\n## Progress\nCompleted initial file review\nNext verify the results"
+    )
     registry.update_status(entry.task_id, "failed")
     await hub.resume_routed(entry.task_id, "continue")
     await asyncio.sleep(0.1)
@@ -286,7 +292,9 @@ async def test_old_blank_json_user_origin_migrates_to_policy_origin(
         default=ModelPolicyRule(allowed_models=["gpt-new"], allow_model_switch=False),
     )
     entry = registry.create(_submit(), "", "")
-    registry.taskmemory_path(entry.task_id).write_text("# Task\n## Progress\nReady for review")
+    registry.taskmemory_path(entry.task_id).write_text(
+        "# Task\n## Progress\nCompleted initial file review\nNext verify the results"
+    )
     registry.update_status(entry.task_id, "failed", model_selection_origin="user")
     hub.resume(entry.task_id, "retry")
     await asyncio.sleep(0.1)
@@ -306,7 +314,9 @@ async def test_routed_resume_binds_identity_and_clears_unknown_id_in_one_durable
 
     _orch, hub, registry, cli = _setup(workspace, tmp_path, _cache("gpt-new"))
     entry = registry.create(_submit(), "", "")
-    registry.taskmemory_path(entry.task_id).write_text("# Task\n## Progress\nReady for review")
+    registry.taskmemory_path(entry.task_id).write_text(
+        "# Task\n## Progress\nCompleted initial file review\nNext verify the results"
+    )
     registry.update_status(entry.task_id, "failed", session_id="unknown-legacy-id")
     snapshots: list[tuple[str, str, str, str]] = []
 
@@ -338,7 +348,9 @@ async def test_registry_write_failure_keeps_old_targetless_state_and_skips_cli(
 ) -> None:
     _orch, hub, registry, cli = _setup(workspace, tmp_path, _cache("gpt-new"))
     entry = registry.create(_submit(), "", "")
-    registry.taskmemory_path(entry.task_id).write_text("# Task\n## Progress\nReady for review")
+    registry.taskmemory_path(entry.task_id).write_text(
+        "# Task\n## Progress\nCompleted initial file review\nNext verify the results"
+    )
     registry.update_status(entry.task_id, "failed", session_id="unknown-legacy-id")
     with (
         patch("ductor_bot.tasks.registry.atomic_json_save", side_effect=OSError("write failed")),
@@ -360,7 +372,9 @@ async def test_directory_fsync_failure_leaves_only_complete_bound_disk_state(
 
     _orch, hub, registry, cli = _setup(workspace, tmp_path, _cache("gpt-new"))
     entry = registry.create(_submit(), "", "")
-    registry.taskmemory_path(entry.task_id).write_text("# Task\n## Progress\nReady for review")
+    registry.taskmemory_path(entry.task_id).write_text(
+        "# Task\n## Progress\nCompleted initial file review\nNext verify the results"
+    )
     registry.update_status(entry.task_id, "failed", session_id="unknown-legacy-id")
     original_fsync = os.fsync
     calls = 0
@@ -396,7 +410,9 @@ async def test_partial_legacy_pin_clears_unattributed_session_atomically(
 ) -> None:
     _orch, hub, registry, cli = _setup(workspace, tmp_path, _cache("gpt-new"))
     entry = registry.create(_submit(), provider, model)
-    registry.taskmemory_path(entry.task_id).write_text("# Task\n## Progress\nReady for review")
+    registry.taskmemory_path(entry.task_id).write_text(
+        "# Task\n## Progress\nCompleted initial file review\nNext verify the results"
+    )
     registry.update_status(entry.task_id, "failed", session_id="unknown-legacy-id")
     await hub.resume_routed(entry.task_id, "continue")
     await asyncio.sleep(0.1)
@@ -413,7 +429,9 @@ async def test_saved_target_retains_attributed_session_on_routed_resume(
 ) -> None:
     _orch, hub, registry, cli = _setup(workspace, tmp_path, _cache("gpt-new"))
     entry = registry.create(_submit(), "codex", "gpt-new")
-    registry.taskmemory_path(entry.task_id).write_text("# Task\n## Progress\nReady for review")
+    registry.taskmemory_path(entry.task_id).write_text(
+        "# Task\n## Progress\nCompleted initial file review\nNext verify the results"
+    )
     registry.update_status(entry.task_id, "done", session_id="attributed-id")
     await hub.resume_routed(entry.task_id, "continue")
     await asyncio.sleep(0.1)
@@ -430,7 +448,9 @@ async def test_context_change_clears_session_in_same_identity_write(
 
     _orch, hub, registry, cli = _setup(workspace, tmp_path, _cache("gpt-new"))
     entry = registry.create(_submit(), "codex", "gpt-new")
-    registry.taskmemory_path(entry.task_id).write_text("# Task\n## Progress\nReady for review")
+    registry.taskmemory_path(entry.task_id).write_text(
+        "# Task\n## Progress\nCompleted initial file review\nNext verify the results"
+    )
     registry.update_status(
         entry.task_id,
         "done",
@@ -470,7 +490,9 @@ async def test_crash_after_bound_write_reloads_safe_and_retries_fresh(
 ) -> None:
     _orch, hub, registry, cli = _setup(workspace, tmp_path, _cache("gpt-new"))
     entry = registry.create(_submit(), "", "")
-    registry.taskmemory_path(entry.task_id).write_text("# Task\n## Progress\nReady for review")
+    registry.taskmemory_path(entry.task_id).write_text(
+        "# Task\n## Progress\nCompleted initial file review\nNext verify the results"
+    )
     registry.update_status(entry.task_id, "failed", session_id="unknown-legacy-id")
     with (
         patch.object(hub, "resume", side_effect=RuntimeError("crash before spawn")),
@@ -494,7 +516,9 @@ async def test_cancel_during_routing_leaves_targetless_identity_unchanged(
 ) -> None:
     _orch, hub, registry, cli = _setup(workspace, tmp_path, _cache("gpt-new"))
     entry = registry.create(_submit(), "", "")
-    registry.taskmemory_path(entry.task_id).write_text("# Task\n## Progress\nReady for review")
+    registry.taskmemory_path(entry.task_id).write_text(
+        "# Task\n## Progress\nCompleted initial file review\nNext verify the results"
+    )
     registry.update_status(entry.task_id, "failed", session_id="unknown-legacy-id")
     entered = asyncio.Event()
     release = asyncio.Event()
@@ -526,7 +550,9 @@ async def test_emulated_windows_routed_resume_commits_and_executes(
 
     _orch, hub, registry, cli = _setup(workspace, tmp_path, _cache("gpt-new"))
     entry = registry.create(_submit(), "", "")
-    registry.taskmemory_path(entry.task_id).write_text("# Task\n## Progress\nReady for review")
+    registry.taskmemory_path(entry.task_id).write_text(
+        "# Task\n## Progress\nCompleted initial file review\nNext verify the results"
+    )
     registry.update_status(entry.task_id, "failed", session_id="unknown-legacy-id")
     with (
         patch("ductor_bot.infra.atomic_io._native_windows", return_value=True),

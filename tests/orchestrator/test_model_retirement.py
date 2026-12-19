@@ -315,7 +315,7 @@ async def test_named_session_binding_after_restart(retired: Orchestrator, mode: 
     assert saved.preferred_model == OLD
 
 
-async def test_gemini_live_list_retirement_preserves_auto_alias(retired: Orchestrator) -> None:
+async def test_gemini_hints_preserve_pins_and_auto_alias(retired: Orchestrator) -> None:
     retired._providers._available_providers = frozenset({"gemini"})
     retired._providers.gemini_cache_fn = lambda: GeminiModelCache(
         datetime.now(UTC).isoformat(), ("gemini-next",)
@@ -323,7 +323,7 @@ async def test_gemini_live_list_retirement_preserves_auto_alias(retired: Orchest
     selected = await retired.resolve_policy_execution_target(
         KEY, "work", model_override="gemini-old"
     )
-    assert selected == SelectedModelTarget("auto", "gemini", None, "gemini-old")
+    assert selected == SelectedModelTarget("gemini-old", "gemini")
     alias = await retired.resolve_policy_execution_target(KEY, "work", model_override="auto")
     assert alias == SelectedModelTarget("auto", "gemini")
 

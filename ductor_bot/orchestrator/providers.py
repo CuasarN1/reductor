@@ -214,19 +214,24 @@ class ProviderManager:
         window: int | None = None,
         signature: str = "",
         pending_preference: str = "",
+        automatic_model: bool = False,
     ) -> str | None:
         """Final check after asynchronous preparation, before any CLI starts."""
         from ductor_bot.i18n import t
 
         if not self.has_verified_inventory(provider):
-            if pending_preference:
-                return t("model.pinned_unavailable", model=pending_preference)
+            if pending_preference or (provider == "codex" and automatic_model):
+                return t("model.pinned_unavailable", model=pending_preference or model)
             return None
-        if pending_preference and self.is_available_model(provider, pending_preference):
+        if pending_preference and self.is_available_model(
+            provider, pending_preference, include_hidden=not automatic_model
+        ):
             # A queued displacement is no longer justified. Never silently
             # change a binding or reuse an id after the last persistence step.
             return t("model.inventory_changed")
-        if not self.is_available_model(provider, model):
+        if not self.is_available_model(
+            provider, model, include_hidden=not (automatic_model or pending_preference)
+        ):
             return t("model.pinned_unavailable", model=model)
         if provider == "codex":
             cache = self.codex_cache
@@ -303,7 +308,9 @@ class ProviderManager:
             return target
         available = {
             item.model: item
-            for item in self.available_models(include_hidden=preferred)
+            for item in self.available_models(
+                include_hidden="" if target.automatic_model else preferred
+            )
             if item.provider == provider and self.models.provider_for(item.model) == provider
         }
         if preferred in available:
@@ -344,7 +351,11 @@ class ProviderManager:
                     model,
                 )
             return SelectedModelTarget(
-                model, provider, effort, preferred if model != preferred else ""
+                model,
+                provider,
+                effort,
+                preferred if model != preferred else "",
+                target.automatic_model,
             )
         raise PinnedModelUnavailableError(t("model.pinned_unavailable", model=preferred))
 
@@ -361,7 +372,7 @@ class ProviderManager:
             return ["auto"]
         return [self.default_model_for_provider(provider)]
 
-    def is_available_model(self, provider: str, model: str) -> bool:
+    def is_available_model(self, provider: str, model: str, *, include_hidden: bool = True) -> bool:
         """Return whether an authenticated provider exposes *model* locally."""
         if (
             provider not in self._available_providers
@@ -370,7 +381,7 @@ class ProviderManager:
             return False
         return any(
             item.provider == provider and item.model == model
-            for item in self.available_models(include_hidden=model)
+            for item in self.available_models(include_hidden=model if include_hidden else "")
         )
 
     def available_models(self, *, include_hidden: str = "") -> tuple[AvailableModel, ...]:
@@ -471,7 +482,9 @@ class ProviderManager:
                 )
             if legacy_pin != AUTO_MODEL_SELECTOR and legacy_pin not in by_id:
                 self._report_replacement("router", provider, legacy_pin, model)
-            return SelectedModelTarget(model, provider, chosen_effort)
+            return SelectedModelTarget(
+                model, provider, chosen_effort, automatic_model=model != legacy_pin
+            )
         return None
 
     def resolve_session_directive(self, key: str) -> tuple[str, str] | None:

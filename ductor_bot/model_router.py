@@ -77,6 +77,7 @@ async def classify_model_target(  # noqa: PLR0913
         prompt=json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
         system_prompt=_ROUTER_SYSTEM_PROMPT,
         model_override=router_target.model,
+        automatic_model=router_target.automatic_model,
         provider_override=router_target.provider,
         reasoning_effort_override=router_target.reasoning_effort,
         model_selection_origin="infrastructure",

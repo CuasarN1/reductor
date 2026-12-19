@@ -26,6 +26,7 @@ class BackgroundSubmit:
     context_window: int | None = None
     inherit_topic_context: bool = False
     preferred_model: str = ""
+    automatic_model: bool = False
     context_signature: str = ""
 
 
@@ -47,6 +48,7 @@ class BackgroundTask:
     context_window: int | None = None
     inherit_topic_context: bool = False
     preferred_model: str = ""
+    automatic_model: bool = False
     context_signature: str = ""
     asyncio_task: asyncio.Task[None] | None = field(default=None, repr=False)
     session_name: str = ""

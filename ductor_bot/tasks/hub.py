@@ -74,6 +74,23 @@ REMINDER: You are a background task agent with NO direct user access.
 """
 
 
+def _has_checkpoint(progress: str) -> bool:
+    """Require a completed action and a distinct next step, never a template."""
+    if re.search(
+        r"(?i)<!--|-->|[<>]|\[\s*\]|\b(?:todo|tbd|placeholder|pending|unknown|none|nothing|no progress|not started)\b",
+        progress,
+    ):
+        return False
+    fields = re.fullmatch(r"Completed[: ]+[ \t]*(.+)\nNext[: ]+[ \t]*(.+)", progress)
+    if fields is None:
+        # Legacy prose must affirm an action and explicitly delimit the next step.
+        fields = re.fullmatch(
+            r"((?:Reviewed|Checked|Verified|Finished|Completed|Saved|Sent|Created) .+?|[\w -]+ (?:sent|completed|verified|saved))\.\s+(?:Next|Only)[: ]+(.+)",
+            progress,
+        )
+    return bool(fields and all(len(re.findall(r"\w+", value)) >= 2 for value in fields.groups()))
+
+
 def _check_owner(entry: TaskEntry) -> None:
     """Never infer an actor from task text, a group or a Matrix room id."""
     if (
@@ -234,6 +251,7 @@ class TaskHub:
                 provider_override=selected.provider,
                 model_override=selected.model,
                 preferred_model=selected.preferred_model,
+                automatic_model=selected.automatic_model,
                 thinking_override=selected.reasoning_effort or "",
                 model_selection_origin=(origin if had_explicit_target else "policy"),
                 context_window=submit.context_window,
@@ -312,9 +330,12 @@ class TaskHub:
             memory = path.read_text(encoding="utf-8")
         except (OSError, UnicodeError) as exc:
             raise ValueError(t("model.checkpoint")) from exc
+        memory = re.sub(r"<!--.*?-->", "", memory, flags=re.DOTALL)
+        if "<!--" in memory or "-->" in memory:
+            raise ValueError(t("model.checkpoint"))
         headings = list(re.finditer(r"(?m)^ {0,3}#{1,6}(?:[ \t]+[^\n]*)?$", memory))
         sections = [
-            i for i, h in enumerate(headings) if h.group(0).strip().casefold() == "## progress"
+            i for i, h in enumerate(headings) if h.group(0).casefold().split() == ["##", "progress"]
         ]
         if len(sections) != 1:
             raise ValueError(t("model.checkpoint"))
@@ -328,7 +349,7 @@ class TaskHub:
         entry = self._registry.get(task_id)
         if (
             not entry
-            or not any(c.isalnum() for c in progress)
+            or not _has_checkpoint(progress)
             or progress
             in {
                 entry.original_prompt.strip(),
@@ -442,6 +463,8 @@ class TaskHub:
             if parent_agent and parent_agent != entry.parent_agent:
                 raise ValueError("Not authorized to resume this task")
             _check_owner(entry)
+            if entry.interrupted:
+                self._checkpoint(task_id)
             agent_name = entry.parent_agent
             handler = self._route_handlers.get(agent_name)
             if handler is None:
@@ -475,6 +498,7 @@ class TaskHub:
                     provider=entry.provider,
                     reasoning_effort=entry.thinking or None,
                     preferred_model=entry.preferred_model,
+                    automatic_model=entry.automatic_model,
                 )
                 if had_saved_target
                 else None,
@@ -503,6 +527,7 @@ class TaskHub:
             entry = self._registry.bind_execution(
                 task_id,
                 preferred_model=selected.preferred_model,
+                automatic_model=selected.automatic_model,
                 provider=selected.provider,
                 model=selected.model,
                 thinking=selected.reasoning_effort or "",
@@ -718,6 +743,10 @@ class TaskHub:
         async with self._routing_lock(("bind", entry.task_id)):
             original = entry
             entry = self._registry.get(entry.task_id) or entry
+            if entry.interrupted and not (
+                self._in_flight.get(entry.task_id) and self._in_flight[entry.task_id].routed
+            ):
+                self._checkpoint(entry.task_id)
             saved = bool(entry.provider and entry.model and entry.model != AUTO_MODEL_SELECTOR)
             handler = self._route_handlers.get(entry.parent_agent)
             inflight = self._in_flight.get(entry.task_id)
@@ -738,6 +767,7 @@ class TaskHub:
                     provider_override=entry.provider,
                     model_override=entry.model,
                     preferred_model=entry.preferred_model,
+                    automatic_model=entry.automatic_model,
                     reasoning_effort_override=entry.thinking or None,
                     context_window_override=entry.context_window,
                     context_signature=entry.context_signature,
@@ -765,7 +795,11 @@ class TaskHub:
             selected = await handler(
                 submit,
                 SelectedModelTarget(
-                    entry.model, entry.provider, entry.thinking or None, entry.preferred_model
+                    entry.model,
+                    entry.provider,
+                    entry.thinking or None,
+                    entry.preferred_model,
+                    entry.automatic_model,
                 )
                 if pin
                 else None,
@@ -784,33 +818,39 @@ class TaskHub:
             prompt = request.prompt
             if request.resume_session and not compatible:
                 prompt = self._continuation(entry.task_id, prompt)
-            bound = self._registry.bind_execution(
+            proposed = replace(
+                request,
+                prompt=prompt,
+                provider_override=selected.provider,
+                model_override=selected.model,
+                preferred_model=selected.preferred_model,
+                automatic_model=selected.automatic_model,
+                reasoning_effort_override=selected.reasoning_effort or None,
+                model_selection_origin="infrastructure" if resuming and saved else origin,
+                context_window_override=submit.context_window,
+                context_signature=entry.context_signature
+                if compatible
+                else submit.context_signature,
+                resume_session=(request.resume_session or None) if compatible else None,
+            )
+            cli = self._cli_services.get(entry.parent_agent) or self._cli_service
+            assert cli is not None
+            cli.validate_dispatch(proposed)
+            self._registry.bind_execution(
                 entry.task_id,
                 provider=selected.provider,
                 model=selected.model,
                 preferred_model=selected.preferred_model,
+                automatic_model=selected.automatic_model,
                 thinking=selected.reasoning_effort or "",
                 model_selection_origin=origin,
                 context_window=submit.context_window,
-                context_signature=entry.context_signature
-                if compatible
-                else submit.context_signature,
+                context_signature=proposed.context_signature,
                 inherit_context=entry.inherit_context,
-                session_id=(request.resume_session or "") if compatible else "",
-                status="running",
+                session_id=proposed.resume_session or "",
+                status=entry.status if resuming else "running",
             )
-            return replace(
-                request,
-                prompt=prompt,
-                provider_override=bound.provider,
-                model_override=bound.model,
-                preferred_model=bound.preferred_model,
-                reasoning_effort_override=bound.thinking or None,
-                model_selection_origin="infrastructure" if resuming and saved else origin,
-                context_window_override=bound.context_window,
-                context_signature=bound.context_signature,
-                resume_session=bound.session_id or None,
-            )
+            return proposed
 
     async def _run(  # noqa: PLR0915
         self,
@@ -858,6 +898,7 @@ class TaskHub:
                 self._registry.update_status(
                     entry.task_id,
                     "running",
+                    interrupted=False,
                     completed_at=0.0,
                     error="",
                     result_preview="",

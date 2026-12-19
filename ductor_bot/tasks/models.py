@@ -45,6 +45,7 @@ class TaskSubmit:
     inherit_context: bool = False
     context_signature: str = ""
     preferred_model: str = ""
+    automatic_model: bool = False
 
 
 @dataclass(slots=True)
@@ -80,6 +81,8 @@ class TaskEntry:
     inherit_context: bool = False
     context_signature: str = ""
     preferred_model: str = ""
+    automatic_model: bool = False
+    interrupted: bool = False
     previous_session_id: str = ""
     binding_history: tuple[dict[str, str], ...] = ()
 
@@ -117,6 +120,8 @@ class TaskEntry:
             "inherit_context": self.inherit_context,
             "context_signature": self.context_signature,
             "preferred_model": self.preferred_model,
+            "automatic_model": self.automatic_model,
+            "interrupted": self.interrupted,
             "previous_session_id": self.previous_session_id,
             "binding_history": list(self.binding_history),
         }
@@ -161,7 +166,9 @@ class TaskEntry:
             inherit_context=bool(d.get("inherit_context", False)),
             context_signature=str(d.get("context_signature", "")),
             preferred_model=str(d.get("preferred_model", "")),
+            automatic_model=d.get("automatic_model", origin == "policy") is not False,
             binding_history=tuple(d.get("binding_history", [])),
+            interrupted=d.get("interrupted") is True,
             previous_session_id=str(d.get("previous_session_id", "")),
         )
 

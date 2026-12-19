@@ -149,6 +149,7 @@ class NamedSession:
     context_window: int | None = None
     context_signature: str = ""
     preferred_model: str = ""
+    automatic_model: bool = False
     previous_session_id: str = ""
     binding_history: tuple[dict[str, str], ...] = ()
 
@@ -172,6 +173,7 @@ def _session_from_dict(data: dict[str, Any]) -> NamedSession:
         context_window=data.get("context_window"),
         context_signature=str(data.get("context_signature", "")),
         preferred_model=str(data.get("preferred_model", "")),
+        automatic_model=data.get("automatic_model", False) is not False,
         binding_history=tuple(data.get("binding_history", [])),
         previous_session_id=str(data.get("previous_session_id", "")),
     )
@@ -224,6 +226,7 @@ class NamedSessionRegistry:
         transport: str = "tg",
         reasoning_effort: str = "",
         preferred_model: str = "",
+        automatic_model: bool = False,
         user_id: int | None = None,
         context_window: int | None = None,
         context_signature: str = "",
@@ -247,6 +250,7 @@ class NamedSessionRegistry:
             transport=transport,
             reasoning_effort=reasoning_effort,
             preferred_model=preferred_model,
+            automatic_model=automatic_model,
             user_id=user_id,
             context_window=context_window,
             context_signature=context_signature,
@@ -287,6 +291,7 @@ class NamedSessionRegistry:
             provider=target.provider,
             model=target.model,
             preferred_model=target.preferred_model,
+            automatic_model=target.automatic_model,
             reasoning_effort=target.reasoning_effort or "",
             context_window=window,
             context_signature=(

@@ -66,7 +66,10 @@ async def _inject_prompt(  # noqa: PLR0913
             key,
             prompt,
             session_target=SelectedModelTarget(
-                active.model, active.provider, preferred_model=active.preferred_model
+                active.model,
+                active.provider,
+                preferred_model=active.preferred_model,
+                automatic_model=active.model_origin in ("policy", "automatic"),
             )
             if active and active.model != AUTO_MODEL_SELECTOR
             else None,
@@ -95,6 +98,7 @@ async def _inject_prompt(  # noqa: PLR0913
         provider_override=provider,
         model_override=model,
         preferred_model=selected.preferred_model,
+        automatic_model=selected.automatic_model,
         model_selection_origin="infrastructure",
         resume_session=active.session_id or None if active else None,
         reasoning_effort_override=selected.reasoning_effort,
@@ -167,7 +171,11 @@ def _get_or_create_interagent_session(
             raise ValueError(t("session.still_running", name=ns.name))
         target = orch._providers.resolve_preference(
             SelectedModelTarget(
-                ns.model, ns.provider, ns.reasoning_effort or None, ns.preferred_model
+                ns.model,
+                ns.provider,
+                ns.reasoning_effort or None,
+                ns.preferred_model,
+                ns.automatic_model,
             ),
             subject_id_for_key(key),
         )
@@ -219,6 +227,7 @@ def _get_or_create_interagent_session(
         provider=provider_name,
         model=model_name,
         preferred_model=selected.preferred_model,
+        automatic_model=selected.automatic_model,
         reasoning_effort=selected.reasoning_effort or "",
         context_signature=orch.context_signature(provider_name, model_name, None),
         transport=key.transport,
@@ -242,6 +251,7 @@ def _interagent_request(
         model_override=ns.model,
         context_signature=ns.context_signature,
         preferred_model=ns.preferred_model,
+        automatic_model=ns.automatic_model,
         reasoning_effort_override=ns.reasoning_effort or None,
         model_selection_origin="infrastructure",
         inherit_topic_context=False,

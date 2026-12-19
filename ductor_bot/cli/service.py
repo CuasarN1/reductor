@@ -151,7 +151,7 @@ class CLIService:
         self._models = models
         self._available_providers = available_providers
         self.inventory_denial: (
-            Callable[[str, str, str, int | None, str, str], str | None] | None
+            Callable[[str, str, str, int | None, str, str, bool], str | None] | None
         ) = None
         self._process_registry = process_registry
 
@@ -244,6 +244,7 @@ class CLIService:
                 None,
                 "",
                 "",
+                request.automatic_model,
             )
         ):
             return AgentResponse(result=reason, is_error=True)
@@ -463,7 +464,8 @@ class CLIService:
                 request.reasoning_effort_override or self._config.reasoning_effort,
                 request.context_window_override,
                 request.context_signature,
-                request.preferred_model if not request.resume_session else "",
+                request.preferred_model,
+                request.automatic_model,
             )
         ):
             return reason
