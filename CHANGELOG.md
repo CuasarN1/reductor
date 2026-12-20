@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.20.1 - 2026-12-20
+
+### Fixed
+
+- Honor available Codex model pins. When a current, complete, authenticated
+  Codex inventory confirms removal, select a compatible, policy-authorized
+  replacement on Codex and recheck eligibility before dispatch.
+- Preserve prior provider history and session identity when a replacement needs
+  a fresh provider conversation. Carry the originating actor, transport, and
+  topic through background task result delivery.
+- Recover interrupted background work without automatic replay. Resuming an
+  interrupted task requires an explicit continuation and a saved progress
+  checkpoint. Failed or cancelled v0.20.0 tasks without interruption metadata
+  require a checkpoint even when the previous provider session can be resumed.
+
+### Model discovery
+
+- Gemini's static model lists are picker hints. Gemini, Claude, and Antigravity
+  discovery cannot confirm model retirement. Discovery, authentication, network,
+  and quota failures do not establish retirement.
+
 ## v0.20.0 - 2026-12-18
 
 ### Added
