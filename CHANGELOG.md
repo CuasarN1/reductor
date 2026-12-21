@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.20.2 - 2026-12-21
+
+### Fixed
+
+- Keep the Codex model inventory available when the app server adds reasoning
+  effort IDs. Ductor offers the effort choices it supports.
+- When a chat's saved Codex model loses access under the local model policy,
+  use the verified inventory to select a visible, allowed replacement for the
+  next ordinary turn or scoped result delivery. Preserve the previous session
+  binding in history and continue enforcing policy on explicit model choices.
+
 ## v0.20.1 - 2026-12-20
 
 ### Fixed
