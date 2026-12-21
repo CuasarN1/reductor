@@ -54,6 +54,8 @@ class CodexModelInfo:
 
 
 DISCOVERY_TIMEOUT = 30.0
+_SUPPORTED_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh"})
+_EFFORT_ID = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 
 
 async def discover_codex_models(*, deadline: float = DISCOVERY_TIMEOUT) -> list[CodexModelInfo]:
@@ -201,8 +203,8 @@ def _inventory(result: dict[str, object]) -> list[CodexModelInfo]:
             or not isinstance(efforts, list)
             or any(
                 not isinstance(item, dict)
-                or item.get("reasoningEffort")
-                not in ("none", "minimal", "low", "medium", "high", "xhigh")
+                or not isinstance(item.get("reasoningEffort"), str)
+                or not _EFFORT_ID.fullmatch(item["reasoningEffort"])
                 for item in efforts
             )
         ):
@@ -220,7 +222,7 @@ def _parse_model(entry: dict[str, object]) -> CodexModelInfo:
         for e in (efforts_raw if isinstance(efforts_raw, list) else [])
         if isinstance(e, dict)
         and isinstance(e.get("reasoningEffort"), str)
-        and e["reasoningEffort"]
+        and e["reasoningEffort"] in _SUPPORTED_EFFORTS
     )
     return CodexModelInfo(
         hidden=entry.get("hidden") is True,

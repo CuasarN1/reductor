@@ -182,3 +182,20 @@ async def test_discovery_rejects_untrusted_inventory(reply: str) -> None:
         patch("asyncio.create_subprocess_exec", return_value=_mock_process(reply)),
     ):
         assert await discover_codex_models() == []
+
+
+async def test_unknown_valid_effort_names_do_not_hide_the_inventory():
+    value = json.loads(_MODEL_LIST_RESPONSE)
+    for model in value["result"]["data"]:
+        model["supportedReasoningEfforts"].extend(
+            {"reasoningEffort": effort} for effort in ("max", "ultra", "persistent")
+        )
+    reply = _STDOUT.replace(_MODEL_LIST_RESPONSE, json.dumps(value))
+    with (
+        patch("ductor_bot.cli.codex_discovery.which", return_value="/mock/codex"),
+        patch("asyncio.create_subprocess_exec", return_value=_mock_process(reply)),
+    ):
+        models = await discover_codex_models()
+    assert len(models) == len(value["result"]["data"])
+    for model in models:
+        assert not {"max", "ultra", "persistent"}.intersection(model.supported_efforts)
