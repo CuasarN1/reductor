@@ -870,7 +870,9 @@ async def test_config_reload_explicit_missing_pin_is_localized(orch: object) -> 
     assert (await orch._sessions.get_active(key)).preferred_model == "gpt-missing"
 
 
-async def test_manual_pin_policy_denial_does_not_substitute_router_candidate(orch: object) -> None:
+async def test_saved_pin_policy_denial_uses_permitted_target_without_classification(
+    orch: object,
+) -> None:
     from unittest.mock import MagicMock
 
     from ductor_bot.config import ModelPolicyConfig, ModelPolicyRule, ModelRouterConfig
@@ -895,12 +897,19 @@ async def test_manual_pin_policy_denial_does_not_substitute_router_candidate(orc
         router=ModelRouterConfig(enabled=True),
         default=ModelPolicyRule(allowed_models=["gpt-new"], allow_model_switch=False),
     )
+    orch._cli_service.execute = AsyncMock(return_value=AgentResponse(result="ok"))
+    orch._cli_service.execute_router = AsyncMock()
     response = await normal(orch, key, "continue")
+    orch._cli_service.execute_router.assert_not_awaited()
+    orch._cli_service.execute.assert_awaited_once()
+    request = orch._cli_service.execute.await_args.args[0]
+    assert request.model_override == "gpt-new"
+    assert request.resume_session is None
     assert "gpt-manual" in response.text
     saved = await orch._sessions.get_active(key)
     assert saved is not None
-    assert saved.model == "gpt-manual"
-    assert saved.model_origin == "manual"
+    assert saved.model == "gpt-new"
+    assert saved.model_origin == "automatic"
 
 
 async def test_router_target_records_policy_origin_and_stays_pinned(orch: object) -> None:

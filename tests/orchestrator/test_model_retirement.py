@@ -1117,3 +1117,89 @@ async def test_upgrade_with_compatible_session(workspace, tmp_path, direct, hist
     assert loaded.status == "done"
     assert not loaded.interrupted
     await hub.shutdown()
+
+
+async def test_chat_moves_disallowed_saved_pin_but_never_dispatches_it(retired):
+    config = retired.config
+    config.model = "provider-default"
+    config.model_policy = ModelPolicyConfig(
+        enabled=True, default=ModelPolicyRule(allowed_models=[NEW], allow_model_switch=True)
+    )
+    retired._observers.codex_cache_obs.get_cache.return_value = _inventory(
+        _model("gpt-6.2-sol", default=True), _model(NEW)
+    )
+    await _seed_history(retired, KEY, "gpt-6.2-sol")
+    retired._cli_service.execute = AsyncMock(return_value=AgentResponse("done", session_id="new"))
+
+    with pytest.raises(ValueError, match="not allowed"):
+        await retired.resolve_policy_execution_target(
+            KEY,
+            "manual selection",
+            model_override="gpt-6.2-sol",
+            selection_origin="user",
+            replace_disallowed_chat_pin=True,
+        )
+    retired._cli_service.execute.assert_not_awaited()
+
+    result = await normal(retired, KEY, "new request")
+    retired._cli_service.execute.assert_awaited_once()
+    request = retired._cli_service.execute.await_args.args[0]
+    assert request.model_override == NEW
+    assert request.provider_override == "codex"
+    assert request.resume_session is None
+    assert request.preferred_model == ""
+    assert "gpt-6.2-sol" in result.text
+    saved = await retired._sessions.get_active(KEY)
+    assert saved.model == NEW
+    assert saved.model_origin == "automatic"
+    assert saved.previous_binding["session_id"] == "original"
+    assert config.model_policy.default.allowed_models == [NEW]
+
+
+async def test_disallowed_chat_pin_requires_verified_inventory(retired):
+    retired.config.model_policy = ModelPolicyConfig(
+        enabled=True, default=ModelPolicyRule(allowed_models=[NEW])
+    )
+    await _seed_history(retired, KEY, "gpt-6.2-sol")
+    retired._providers._codex_cache_fn = lambda: None
+    retired._cli_service.execute = AsyncMock()
+    result = await normal(retired, KEY, "continue")
+    assert "not allowed" in result.text
+    retired._cli_service.execute.assert_not_awaited()
+    saved = await retired._sessions.get_active(KEY)
+    assert saved.model == "gpt-6.2-sol"
+    assert saved.session_id == "original"
+
+
+async def test_scoped_chat_injection_moves_denied_pin_without_reusing_history(retired):
+    from ductor_bot.orchestrator.injection import _inject_prompt
+
+    retired.config.model = "provider-default"
+    retired.config.model_policy = ModelPolicyConfig(
+        enabled=True, default=ModelPolicyRule(allowed_models=[NEW])
+    )
+    retired._observers.codex_cache_obs.get_cache.return_value = _inventory(
+        _model("gpt-6.2-sol", default=True), _model(NEW)
+    )
+    await _seed_history(retired, KEY, "gpt-6.2-sol")
+    retired._cli_service.execute = AsyncMock(return_value=AgentResponse("done", session_id="new"))
+
+    assert (
+        await _inject_prompt(
+            retired,
+            "task result",
+            KEY.chat_id,
+            "task:fixture",
+            topic_id=KEY.topic_id,
+            transport=KEY.transport,
+            user_id=KEY.user_id,
+        )
+        == "done"
+    )
+    retired._cli_service.execute.assert_awaited_once()
+    request = retired._cli_service.execute.await_args.args[0]
+    assert request.model_override == NEW
+    assert request.resume_session is None
+    assert request.user_id == KEY.user_id
+    saved = await retired._sessions.get_active(KEY)
+    assert saved.previous_binding["session_id"] == "original"

@@ -698,7 +698,7 @@ class Orchestrator:
 
         fallback = self._available_router_fallback(fallback, candidates)
         if session_target is not None and fallback is None:
-            # A policy change can deny a pin, but cannot turn it into another model.
+            # Callers that permit policy-driven migration resolve it before classification.
             return session_target
         if len(candidates) == 1 and len(candidates[0].reasoning_efforts) <= 1:
             # There is no meaningful choice to classify. This is common for
@@ -731,6 +731,56 @@ class Orchestrator:
         choice = selected or fallback
         return self._providers.resolve_preference(choice, user_id) if choice else None
 
+    async def _replace_disallowed_chat_pin(
+        self, key: SessionKey, pin: SelectedModelTarget, user_id: int
+    ) -> SelectedModelTarget | None:
+        """Choose an allowed Codex target after a saved chat pin loses local access."""
+        from ductor_bot.orchestrator.context_window import resolve_context_window
+
+        if pin.provider != "codex" or not self._providers.has_verified_inventory("codex"):
+            return None
+        context = await self.context_choice(key)
+        if not self._providers.has_verified_inventory("codex"):
+            return None
+        cache = self._providers.codex_cache
+        available = {
+            model.model for model in self._providers.available_models() if model.provider == "codex"
+        }
+        for name in dict.fromkeys([*self._providers.preferred_models("codex"), *sorted(available)]):
+            if name not in available or not is_model_allowed(
+                self._config, user_id, name, provider="codex"
+            ):
+                continue
+            try:
+                resolve_context_window(context, cache.get_model(name) if cache else None)
+                selected = self._providers.resolve_preference(
+                    SelectedModelTarget(name, "codex", automatic_model=True), user_id
+                )
+            except ValueError:
+                continue
+            if selected.model == name and not selected.preferred_model:
+                logger.info("Policy changed the saved chat target from %s to %s", pin.model, name)
+                return selected
+        return None
+
+    def _validate_model_overrides(
+        self,
+        user_id: int | None,
+        selection_origin: ModelSelectionOrigin,
+        has_manual_override: bool,
+        reasoning_effort_override: str | None,
+    ) -> None:
+        if (
+            selection_origin == "user"
+            and has_manual_override
+            and not can_switch_models(self._config, user_id)
+        ):
+            raise ValueError(model_switch_denied_text())
+        if reasoning_effort_override and not is_reasoning_effort_allowed(
+            self._config, user_id, reasoning_effort_override
+        ):
+            raise ValueError(reasoning_denied_text(reasoning_effort_override))
+
     async def resolve_policy_execution_target(  # noqa: C901, PLR0913
         self,
         key: SessionKey,
@@ -742,30 +792,38 @@ class Orchestrator:
         selection_origin: ModelSelectionOrigin = "infrastructure",
         inherit_context: bool = True,
         session_target: SelectedModelTarget | None = None,
+        replace_disallowed_chat_pin: bool = False,
     ) -> SelectedModelTarget:
         """Resolve one execution target and enforce the caller's model policy.
 
         Explicit infrastructure pins (cron configuration, persisted sessions,
         or an agent's task-tool choice) skip classification but still pass the
         model/reasoning allowlists.  Unpinned work is classified exactly once.
-        Resume callers provide ``session_target``. Only a verified retirement
-        or restoration can change a saved model.
+        Resume callers provide ``session_target``. Chat callers can also opt in
+        to replacing a saved pin that the caller's policy no longer permits.
         """
         user_id = subject_id_for_key(key)
         has_explicit_target = bool(provider_override or model_override)
         has_manual_override = bool(provider_override or model_override or reasoning_effort_override)
-        if (
-            selection_origin == "user"
-            and has_manual_override
-            and not can_switch_models(self._config, user_id)
-        ):
-            raise ValueError(model_switch_denied_text())
-
-        if reasoning_effort_override and not is_reasoning_effort_allowed(
-            self._config, user_id, reasoning_effort_override
-        ):
-            raise ValueError(reasoning_denied_text(reasoning_effort_override))
+        self._validate_model_overrides(
+            user_id, selection_origin, has_manual_override, reasoning_effort_override
+        )
         pinned = session_target
+        if (
+            replace_disallowed_chat_pin
+            and not has_manual_override
+            and user_id is not None
+            and pinned is not None
+            and not is_model_allowed(
+                self._config,
+                user_id,
+                pinned.preferred_model or pinned.model,
+                provider=pinned.provider,
+            )
+        ):
+            candidate = await self._replace_disallowed_chat_pin(key, pinned, user_id)
+            if candidate is not None:
+                return candidate
         if has_explicit_target:
             model = model_override or AUTO_MODEL_SELECTOR
             provider = provider_override or (

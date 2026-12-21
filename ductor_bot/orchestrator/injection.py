@@ -73,6 +73,7 @@ async def _inject_prompt(  # noqa: PLR0913
             )
             if active and active.model != AUTO_MODEL_SELECTOR
             else None,
+            replace_disallowed_chat_pin=True,
         )
         provider, model = selected.provider, selected.model
         window = await orch.topic_context_window(key, provider, model)
@@ -83,7 +84,13 @@ async def _inject_prompt(  # noqa: PLR0913
                 provider=provider,
                 model=model,
                 preferred_model=selected.preferred_model,
-                model_origin=active.model_origin,
+                model_origin=(
+                    "automatic"
+                    if selected.automatic_model
+                    and not selected.preferred_model
+                    and model != active.model
+                    else active.model_origin
+                ),
                 context_signature=signature,
             )
     except ValueError as exc:

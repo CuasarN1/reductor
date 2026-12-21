@@ -21,6 +21,7 @@ from ductor_bot.log_context import set_log_context
 from ductor_bot.model_policy import (
     SelectedModelTarget,
     can_switch_models,
+    is_model_allowed,
     model_switch_denied_text,
     request_policy_denial,
     subject_id_for_request,
@@ -142,13 +143,29 @@ async def _prepare_normal(  # noqa: C901, PLR0912
         model_override=model_override,
         selection_origin=model_selection_origin,
         session_target=session_target,
+        replace_disallowed_chat_pin=True,
     )
     req_model, req_provider = selected.model, selected.provider
     if model_override is None:
         model_selection_origin = "policy"
     reasoning_effort_override = selected.reasoning_effort
+    policy_replaced_pin = bool(
+        active
+        and session_target
+        and selected.automatic_model
+        and not selected.preferred_model
+        and selected.model != active.model
+        and not is_model_allowed(
+            orch._config,
+            subject_id_for_request(key.user_id, key.chat_id, key.transport),
+            active.preferred_model or active.model,
+            provider=active.provider,
+        )
+    )
     persisted_origin: str | None = None
-    if model_override is not None:
+    if policy_replaced_pin:
+        persisted_origin = "automatic"
+    elif model_override is not None:
         persisted_origin = "automatic" if selected.automatic_model else "manual"
     elif session_target is not None and active:
         persisted_origin = active.model_origin
@@ -218,11 +235,12 @@ async def _prepare_normal(  # noqa: C901, PLR0912
             t(
                 "model.replaced",
                 old=active.model
-                if active and active.preferred_model == selected.preferred_model
+                if active
+                and (policy_replaced_pin or active.preferred_model == selected.preferred_model)
                 else selected.preferred_model,
                 new=req_model,
             )
-            if selected.preferred_model
+            if (selected.preferred_model or policy_replaced_pin)
             and (
                 not active
                 or active.model != req_model
