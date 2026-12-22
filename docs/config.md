@@ -612,7 +612,43 @@ Example:
 }
 ```
 
-Rules:
+### Automatic economy fallback for Telegram
+
+Set `auto_economy_fallback` on an individual non-admin Codex user's rule to
+authorize a temporary model outside the primary list. The feature is off by
+default. For example, a rule under `model_policy.users` can look like this.
+
+```json
+{
+  "allowed_models": ["gpt-6.1-sol", "gpt-5.6-luna"],
+  "allowed_reasoning_efforts": ["medium"],
+  "allow_model_switch": false,
+  "auto_economy_fallback": true
+}
+```
+
+With policy enforcement enabled, the bot first checks the user's nonempty
+list of exact Codex IDs. Wildcards, provider patterns and empty lists do
+not opt in. If no visible primary supports a permitted effort, the bot
+checks the current verified Codex catalog for visible models that support
+`medium`. The user must already be allowed to use that effort.
+
+The catalog has no numeric tariffs. A candidate needs an explicit economy
+signal in its English description such as “affordable” or “low cost”.
+Premium and ambiguous descriptions are filtered out. This is a heuristic,
+not a price cap. Among eligible models, recommended entries come first,
+then IDs in lexical order. The temporary policy allows only the selected
+model at `medium` and disables manual switching. The saved user rule stays
+intact. Normal access resumes when a primary is available again.
+
+Codex discovery runs at startup and hourly. The Telegram monitor checks
+the latest snapshot every 30 seconds. The owner and admitted policy admins
+receive private notices for reserve activation or change, exhaustion,
+unverified discovery and recovery. Identical notices are suppressed during
+the process lifetime. Failed sends are retried. No conversation content is
+included. A failed discovery cannot authorize a reserve.
+
+### Policy rules
 
 - `model_policy.enabled` controls per-user restrictions; `router.enabled` controls
   two-stage routing independently. You may enable routing while leaving restrictions

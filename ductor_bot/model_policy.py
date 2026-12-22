@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
-from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Literal
 
-from ductor_bot.config import ModelPolicyConfig, ModelPolicyRule
+from ductor_bot.config import ModelPolicyConfig, ModelPolicyRule, ModelRegistry
 
 if TYPE_CHECKING:
+    from ductor_bot.cli.codex_discovery import CodexModelInfo
     from ductor_bot.config import AgentConfig
     from ductor_bot.session.key import SessionKey
 
@@ -23,6 +25,8 @@ class ResolvedModelPolicy:
     allowed_models: tuple[str, ...] | None
     allowed_reasoning_efforts: tuple[str, ...] | None
     allow_model_switch: bool
+    reserve_status: Literal["off", "ready", "active", "empty", "unverified"] = "off"
+    reserve_model: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,12 +78,72 @@ def resolve_model_policy(
     allowed_efforts = _resolve_list(user_rule, default, "allowed_reasoning_efforts")
     allow_switch = _resolve_bool(user_rule, default, "allow_model_switch", fallback=False)
 
-    return ResolvedModelPolicy(
+    base = ResolvedModelPolicy(
         enabled=True,
         allowed_models=allowed_models,
         allowed_reasoning_efforts=allowed_efforts,
         allow_model_switch=allow_switch,
     )
+    if not user_rule or not user_rule.auto_economy_fallback or not allowed_models:
+        return base
+    if any(
+        "*" in name or ":" in name or ModelRegistry.provider_for(name) != "codex"
+        for name in allowed_models
+    ):
+        return base
+    inventory = policy._codex_inventory() if policy._codex_inventory else None
+    if inventory is None:
+        return replace(base, reserve_status="unverified")
+    return _economy_policy(base, inventory)
+
+
+# The app server supplies model descriptions, not a numeric tariff. Speed or
+# recommendation alone is not evidence that an unknown model is economical.
+_BUDGET = re.compile(
+    r"\b(?:affordable|inexpensive|economical|low[ -]cost|cost[ -](?:efficient|effective)"
+    r"|budget[ -]friendly|cheap)\b",
+    re.IGNORECASE,
+)
+_PREMIUM = re.compile(
+    r"\b(?:premium|expensive|flagship|frontier|most capable|high[ -]cost|"
+    r"more costly|not|never|less affordable|pro|ultra)\b",
+    re.IGNORECASE,
+)
+
+
+def _economy_candidate(model: CodexModelInfo) -> bool:
+    return (
+        not model.hidden
+        and "medium" in model.supported_efforts
+        and bool(_BUDGET.search(model.description))
+        and not _PREMIUM.search(f"{model.id} {model.description}")
+    )
+
+
+def _economy_policy(
+    base: ResolvedModelPolicy, inventory: tuple[CodexModelInfo, ...]
+) -> ResolvedModelPolicy:
+    efforts = base.allowed_reasoning_efforts
+    unrestricted = efforts is None or "*" in efforts
+    for model in inventory:
+        if model.hidden or model.id not in (base.allowed_models or ()):
+            continue
+        if any(unrestricted or effort in (efforts or ()) for effort in model.supported_efforts):
+            return replace(base, reserve_status="ready")
+
+    if unrestricted or "medium" in (efforts or ()):
+        candidates = [m for m in inventory if _economy_candidate(m)]
+        if candidates:
+            selected = min(candidates, key=lambda m: (not m.is_recommended, m.id))
+            return ResolvedModelPolicy(
+                enabled=True,
+                allowed_models=(selected.id,),
+                allowed_reasoning_efforts=("medium",),
+                allow_model_switch=False,
+                reserve_status="active",
+                reserve_model=selected.id,
+            )
+    return replace(base, reserve_status="empty")
 
 
 def can_switch_models(config: AgentConfig, user_id: int | None) -> bool:
@@ -115,6 +179,8 @@ def is_model_allowed(
     if is_model_policy_admin(config, user_id):
         return True
     resolved = resolve_model_policy(config.model_policy, user_id)
+    if resolved.reserve_model and provider and provider != "codex":
+        return False
     allowed = resolved.allowed_models
     if not resolved.enabled or allowed is None or _WILDCARD in allowed:
         return True
@@ -391,6 +457,8 @@ def _is_model_allowed_for_policy(
     provider: str = "",
 ) -> bool:
     resolved = resolve_model_policy(policy, user_id)
+    if resolved.reserve_model and provider and provider != "codex":
+        return False
     allowed = resolved.allowed_models
     if not resolved.enabled or allowed is None or _WILDCARD in allowed:
         return True

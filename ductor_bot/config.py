@@ -4,10 +4,17 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
+
+if TYPE_CHECKING:
+    from ductor_bot.cli.codex_discovery import (
+        CodexModelInfo,  # noqa: TC004 -- avoid CLI import cycle
+    )
 
 logger = logging.getLogger(__name__)
 AUTO_MODEL_SELECTOR = "provider-default"
@@ -245,6 +252,7 @@ class ModelPolicyRule(BaseModel):
     allowed_models: list[str] | None = None
     allowed_reasoning_efforts: list[str] | None = None
     allow_model_switch: bool | None = None
+    auto_economy_fallback: bool = False
 
     @field_validator("allowed_models", "allowed_reasoning_efforts", mode="before")
     @classmethod
@@ -295,6 +303,10 @@ class ModelPolicyConfig(BaseModel):
     router: ModelRouterConfig = Field(default_factory=ModelRouterConfig)
     default: ModelPolicyRule = Field(default_factory=ModelPolicyRule)
     users: dict[str, ModelPolicyRule] = Field(default_factory=dict)
+    # Runtime only. A JSON config or persisted cache cannot assert availability.
+    _codex_inventory: Callable[[], tuple[CodexModelInfo, ...] | None] | None = PrivateAttr(
+        default=None
+    )
 
 
 class MatrixConfig(BaseModel):

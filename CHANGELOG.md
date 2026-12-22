@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.21.0 - 2026-12-22
+
+### Added
+
+- Optional per-user `auto_economy_fallback` for Telegram chats. Select a visible
+  economy model from verified live Codex discovery when primary options run
+  out. Restrict reserve use to `medium`, recheck at dispatch and restore the
+  configured policy automatically when primary options return.
+- Private Telegram alerts for the owner and policy admins on fallback changes,
+  exhaustion, unverified discovery and recovery. Retry failed alerts and skip
+  duplicates. Preserve conversation history when no suitable model exists.
+
+The catalog provides descriptions without numeric prices. Economy detection
+is a heuristic. See [policy configuration](docs/config.md#automatic-economy-fallback-for-telegram).
+
 ## v0.20.2 - 2026-12-21
 
 ### Fixed

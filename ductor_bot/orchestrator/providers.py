@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from ductor_bot.cli.auth import AuthResult, AuthStatus
     from ductor_bot.cli.codex_cache import CodexModelCache
     from ductor_bot.cli.codex_cache_observer import CodexCacheObserver
+    from ductor_bot.cli.codex_discovery import CodexModelInfo
     from ductor_bot.cli.gemini_cache import GeminiModelCache
     from ductor_bot.cli.service import CLIService
     from ductor_bot.config import AgentConfig
@@ -245,6 +246,17 @@ class ProviderManager:
             if signature and signature != f"{model}:{effective or 'unknown'}":
                 return t("context.unavailable")
         return None
+
+    def codex_policy_inventory(self) -> tuple[CodexModelInfo, ...] | None:
+        """Return visible Codex capabilities only while discovery is authoritative."""
+        cache = self.codex_cache
+        if cache is None or not self.has_verified_inventory("codex"):
+            return None
+        return tuple(
+            model
+            for model in cache.models
+            if not model.hidden and self.models.provider_for(model.id) == "codex"
+        )
 
     def has_verified_inventory(self, provider: str) -> bool:
         """Whether model absence is meaningful for this provider right now."""

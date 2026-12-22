@@ -40,6 +40,7 @@ from ductor_bot.model_policy import (
     model_switch_denied_text,
     reasoning_denied_text,
     request_policy_denial,
+    resolve_model_policy,
     subject_id_for_key,
 )
 from ductor_bot.model_policy import (
@@ -170,6 +171,7 @@ class Orchestrator:
         self._paths: DuctorPaths = paths
         self._docker: DockerManager | None = None
         self._providers = ProviderManager(config)
+        config.model_policy._codex_inventory = self._providers.codex_policy_inventory
         self._sessions = SessionManager(paths.sessions_path, config)
         self._named_sessions = NamedSessionRegistry(paths.named_sessions_path)
         self._process_registry = ProcessRegistry()
@@ -731,6 +733,35 @@ class Orchestrator:
         choice = selected or fallback
         return self._providers.resolve_preference(choice, user_id) if choice else None
 
+    async def _chat_policy_target(
+        self, key: SessionKey, pinned: SelectedModelTarget | None, user_id: int
+    ) -> SelectedModelTarget | None:
+        """Apply the effective policy to new chats and previously saved targets."""
+        provider = pinned.provider if pinned else self._config.provider
+        if (
+            provider == "codex"
+            and key.transport == "tg"
+            and not is_model_policy_admin(self._config, user_id)
+        ):
+            policy = resolve_model_policy(self._config.model_policy, user_id)
+            if policy.reserve_model:
+                return SelectedModelTarget(
+                    policy.reserve_model, "codex", "medium", automatic_model=True
+                )
+            if policy.reserve_status == "empty":
+                raise ValueError(t("model.reserve_exhausted"))
+            if (
+                policy.reserve_status == "ready"
+                and not pinned
+                and self._config.model != AUTO_MODEL_SELECTOR
+            ):
+                pinned = SelectedModelTarget(self._config.model, provider)
+        if pinned and not is_model_allowed(
+            self._config, user_id, pinned.preferred_model or pinned.model, provider=provider
+        ):
+            return await self._replace_disallowed_chat_pin(key, pinned, user_id)
+        return None
+
     async def _replace_disallowed_chat_pin(
         self, key: SessionKey, pin: SelectedModelTarget, user_id: int
     ) -> SelectedModelTarget | None:
@@ -809,19 +840,8 @@ class Orchestrator:
             user_id, selection_origin, has_manual_override, reasoning_effort_override
         )
         pinned = session_target
-        if (
-            replace_disallowed_chat_pin
-            and not has_manual_override
-            and user_id is not None
-            and pinned is not None
-            and not is_model_allowed(
-                self._config,
-                user_id,
-                pinned.preferred_model or pinned.model,
-                provider=pinned.provider,
-            )
-        ):
-            candidate = await self._replace_disallowed_chat_pin(key, pinned, user_id)
+        if replace_disallowed_chat_pin and not has_manual_override and user_id is not None:
+            candidate = await self._chat_policy_target(key, pinned, user_id)
             if candidate is not None:
                 return candidate
         if has_explicit_target:
@@ -1475,6 +1495,8 @@ class Orchestrator:
 
     def _on_config_hot_reload(self, config: AgentConfig, hot: dict[str, object]) -> None:
         """Apply hot-reloaded config fields to dependent services."""
+        if "model_policy" in hot:
+            config.model_policy._codex_inventory = self._providers.codex_policy_inventory
         if any(
             k in hot
             for k in (

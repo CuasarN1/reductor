@@ -233,6 +233,7 @@ class TelegramBot:
         self._update_observer: UpdateObserver | None = None
         self._upgrade_lock = asyncio.Lock()
         self._group_audit_task: asyncio.Task[None] | None = None
+        self._model_alert_task: asyncio.Task[None] | None = None
         self._outbox_drain_task: asyncio.Task[None] | None = None
 
         allowed = set(config.allowed_user_ids)
@@ -420,10 +421,15 @@ class TelegramBot:
                 )
 
     async def _on_startup(self) -> None:
+        from ductor_bot.messenger.telegram.model_alerts import ModelAlerts
         from ductor_bot.messenger.telegram.outbox import drain_loop, outbox_dir
         from ductor_bot.messenger.telegram.startup import run_startup
 
         await run_startup(self)
+        if self._model_alert_task is None or self._model_alert_task.done():
+            self._model_alert_task = asyncio.create_task(
+                ModelAlerts(self._bot, self._orch.config).run()
+            )
         self._sequential.set_bot_username(self._bot_username)
         self._sequential.set_bot_id(self._bot_id)
         if self._outbox_drain_task is None or self._outbox_drain_task.done():
@@ -1808,6 +1814,7 @@ class TelegramBot:
     async def shutdown(self) -> None:
         await _cancel_task(self._restart_watcher)
         await _cancel_task(self._group_audit_task)
+        await _cancel_task(self._model_alert_task)
         await _cancel_task(self._outbox_drain_task)
         if self._update_observer:
             await self._update_observer.stop()

@@ -418,6 +418,7 @@ def _format_rule(rule: ModelPolicyRule | None) -> str:
         f"models={_format_list(rule.allowed_models)} "
         f"efforts={_format_list(rule.allowed_reasoning_efforts)} "
         f"switch={_format_bool(rule.allow_model_switch)}"
+        + (" reserve=auto-medium" if rule.auto_economy_fallback else "")
     )
 
 

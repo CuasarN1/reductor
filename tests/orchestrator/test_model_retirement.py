@@ -1203,3 +1203,163 @@ async def test_scoped_chat_injection_moves_denied_pin_without_reusing_history(re
     assert request.user_id == KEY.user_id
     saved = await retired._sessions.get_active(KEY)
     assert saved.previous_binding["session_id"] == "original"
+
+
+def _enable_reserve(o):
+    o.config.allowed_user_ids = [42, 43]
+    o.config.model_policy.enabled = True
+    o.config.model_policy.users["43"] = ModelPolicyRule(
+        allowed_models=[OLD],
+        allowed_reasoning_efforts=["medium", "high"],
+        allow_model_switch=False,
+        auto_economy_fallback=True,
+    )
+
+
+def _budget(name="future-model"):
+    return replace(
+        _model(name, efforts=("medium", "high")), description="Fast and affordable model."
+    )
+
+
+async def test_reserve_tracks_live_catalog_and_returns_to_primary(retired):
+    from ductor_bot.model_policy import request_policy_denial
+
+    _enable_reserve(retired)
+    await _seed_history(retired)
+    config_before = retired.config.model_dump()
+    retired._cli_service.execute = AsyncMock(return_value=AgentResponse("done", session_id="new"))
+    for name in ("future-model", "another-new-name", OLD):
+        selected = _budget(name) if name != OLD else _model(OLD, efforts=("medium",))
+        retired._observers.codex_cache_obs.get_cache.return_value = _inventory(
+            _model("expensive", default=True), selected
+        )
+        result = await normal(retired, KEY, "continue")
+        assert "done" in result.text
+        request = retired._cli_service.execute.await_args.args[0]
+        assert request.model_override == name
+        assert request.reasoning_effort_override == "medium"
+        assert request.resume_session is None
+        if name != OLD:
+            assert request_policy_denial(
+                retired.config, 43, name, provider="codex", reasoning_effort="high"
+            )
+    assert retired.config.model_dump() == config_before
+    assert retired._cli_service.execute.await_count == 3
+
+
+@pytest.mark.parametrize(
+    "candidate",
+    [
+        replace(_budget(), hidden=True),
+        replace(_budget(), supported_efforts=("high",)),
+        replace(_budget(), description="Most capable flagship. Affordable."),
+        replace(_budget(), description="Fast general model."),
+        replace(_budget(), description="Not affordable."),
+        replace(_budget(), id="new-premium"),
+    ],
+)
+async def test_reserve_exhausted_preserves_history(retired, candidate):
+    _enable_reserve(retired)
+    await _seed_history(retired)
+    retired._observers.codex_cache_obs.get_cache.return_value = _inventory(candidate)
+    result = await normal(retired, KEY, "continue")
+    assert "administrator" in result.text
+    retired._cli_service.execute.assert_not_called()
+    assert (await retired._sessions.get_active(KEY)).session_id == "original"
+
+
+async def test_reserve_enforces_opt_in_effort_and_inventory(retired):
+    from ductor_bot.model_policy import resolve_model_policy
+
+    _enable_reserve(retired)
+    policy = retired.config.model_policy
+    obs = retired._observers.codex_cache_obs
+    obs.get_cache.return_value = _inventory(_budget())
+    assert resolve_model_policy(policy, 43).reserve_model == "future-model"
+    assert not resolve_model_policy(policy, 44).reserve_model
+    with pytest.raises(ValueError, match="Manual"):
+        await retired.resolve_policy_execution_target(
+            KEY, "test", model_override="future-model", selection_origin="user"
+        )
+    policy.users["43"].allowed_reasoning_efforts = ["high"]
+    assert resolve_model_policy(policy, 43).reserve_status == "empty"
+    policy.users["43"].allowed_reasoning_efforts = ["medium"]
+    obs.get_cache.return_value = replace(_inventory(_budget()), discovered=False)
+    assert resolve_model_policy(policy, 43).reserve_status == "unverified"
+    obs.get_cache.return_value = _inventory(_budget(), _model(OLD, efforts=("medium",)))
+    assert resolve_model_policy(policy, 43).reserve_status == "ready"
+    policy.users["43"].allowed_models = []
+    assert resolve_model_policy(policy, 43).reserve_status == "off"
+
+
+async def test_reserve_alerts_admin_only_retries_and_deduplicates(retired):
+    from ductor_bot.messenger.telegram.model_alerts import ModelAlerts
+
+    _enable_reserve(retired)
+    retired.config.model_policy.admin_user_ids = [42]
+    bot = AsyncMock()
+    alerts = ModelAlerts(bot, retired.config)
+    obs = retired._observers.codex_cache_obs
+    obs.get_cache.return_value = _inventory(_model(OLD))
+    await alerts.check()
+    bot.send_message.assert_not_called()
+    bot.send_message.side_effect = [OSError(), None, None, None, None, None]
+    for inventory in (
+        _inventory(_budget()),
+        _inventory(_budget("new-id")),
+        _inventory(_model("pricey")),
+        None,
+        _inventory(_model(OLD)),
+    ):
+        obs.get_cache.return_value = inventory
+        for _ in range(3):
+            await alerts.check()
+    calls = bot.send_message.await_args_list
+    assert len(calls) == 6
+    assert all(c.kwargs["chat_id"] == 42 and "43" in c.kwargs["text"] for c in calls)
+    assert "future-model" in calls[1].kwargs["text"]
+    assert "new-id" in calls[2].kwargs["text"]
+    assert "No eligible" in calls[3].kwargs["text"]
+    assert "Cannot verify" in calls[4].kwargs["text"]
+    assert "available again" in calls[5].kwargs["text"]
+
+
+async def test_reserve_new_chat_revalidates_at_dispatch_and_hot_reload(workspace):
+    from ductor_bot.cli.types import AgentRequest
+
+    paths, config = workspace
+    config.provider = "codex"
+    config.model = OLD
+    orch = Orchestrator(config, paths)
+    orch._providers._available_providers = frozenset({"codex"})
+    obs = MagicMock()
+    obs.get_cache.return_value = _inventory(_budget("new-id"))
+    orch._observers.codex_cache_obs = obs
+    config.model_policy = ModelPolicyConfig()
+    _enable_reserve(orch)
+    orch._on_config_hot_reload(
+        config, {"model_policy": config.model_policy, "allowed_user_ids": config.allowed_user_ids}
+    )
+    target = await orch.resolve_policy_execution_target(
+        KEY, "test", replace_disallowed_chat_pin=True
+    )
+    assert target.model == "new-id"
+    request = AgentRequest(
+        prompt="test",
+        chat_id=KEY.chat_id,
+        user_id=KEY.user_id,
+        model_override=target.model,
+        provider_override=target.provider,
+        automatic_model=True,
+        reasoning_effort_override=target.reasoning_effort,
+        model_selection_origin="policy",
+    )
+    assert orch._cli_service.dispatch_denial(request) is None
+    assert orch._cli_service.dispatch_denial(replace(request, reasoning_effort_override="high"))
+    obs.get_cache.return_value = _inventory(_budget("new-id"), _model(OLD))
+    assert orch._cli_service.dispatch_denial(request)
+    obs.get_cache.return_value = _inventory(_budget("new-id"), _budget("brand-new"))
+    assert orch._cli_service.dispatch_denial(request)
+    obs.get_cache.return_value = None
+    assert orch._cli_service.dispatch_denial(request)
