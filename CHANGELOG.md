@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.22.0 - 2026-12-31
+
+- Save task progress, provider sessions and execution state across restarts. A single writer owns the task registry. A second process cannot overwrite it.
+- Retry pending results after restart. Telegram uses stable delivery IDs and checks saved receipts before sending again. Matrix tracks the prepared and completed delivery.
+- Preserve pending Telegram messages and retry times when upgrading from v0.21.0. Fix cancellation, session history validation and stream startup error handling.
+- Support exclusive publication on macOS and Linux, plus a separate Windows file-lock and rename implementation.
+
+### Upgrade notes
+
+Stop the previous instance before starting v0.22.0. Back up the task registry and Telegram outbox together. The first writer migrates the registry to schema version 2. Keep the backup if you plan to downgrade.
+
+Interrupted provider work requires an explicit resume and a usable checkpoint. Only pending result delivery retries automatically. A crash between a remote send and saving its receipt can still cause a duplicate. The outbox retains payloads and receipts on disk, so protect the data directory and monitor disk usage.
+
 ## v0.21.0 - 2026-12-22
 
 ### Added
