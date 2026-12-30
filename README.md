@@ -1,3 +1,5 @@
+> **Experimental branch** — [Codex App Server for Telegram](docs/codex-app-server.md) supports live follow-ups with `/steer`. It is disabled by default.
+
 <p align="center">
   <img src="https://raw.githubusercontent.com/PleasePrompto/ductor/main/ductor_bot/messenger/telegram/ductor_images/logo_text.png" alt="ductor" width="100%" />
 </p>

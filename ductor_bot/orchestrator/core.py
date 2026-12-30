@@ -189,6 +189,7 @@ class Orchestrator:
                 docker_container=docker_container,
                 claude_cli_parameters=tuple(config.cli_parameters.claude),
                 codex_cli_parameters=tuple(config.cli_parameters.codex),
+                codex_app_server="off" if config.docker.enabled else config.codex_app_server,
                 gemini_cli_parameters=tuple(config.cli_parameters.gemini),
                 antigravity_cli_parameters=tuple(config.cli_parameters.antigravity),
                 agent_name=agent_name,
@@ -1017,6 +1018,21 @@ class Orchestrator:
             logger.exception("Unexpected error in handle_message")
             return OrchestratorResult(text="An internal error occurred. Please try again.")
 
+    def text_denial(self, key: SessionKey, text: str) -> OrchestratorResult | None:
+        """Apply the same access and memory guards to initial and in-flight input."""
+        user_id = subject_id_for_key(key)
+        if is_access_config_change_request(text):
+            if is_model_policy_admin(self._config, user_id):
+                return OrchestratorResult(text=access_change_command_guidance_text())
+            return OrchestratorResult(text=access_change_denied_text())
+
+        if is_global_memory_disclosure_request(text) and not can_access_global_memory(
+            self._config,
+            key,
+        ):
+            return OrchestratorResult(text=global_memory_denied_text())
+        return None
+
     async def _route_message(  # noqa: C901, PLR0911, PLR0912
         self, dispatch: _MessageDispatch
     ) -> OrchestratorResult:
@@ -1029,18 +1045,9 @@ class Orchestrator:
         if result is not None:
             return result
 
+        if denial := self.text_denial(dispatch.key, dispatch.text):
+            return denial
         user_id = subject_id_for_key(dispatch.key)
-        if is_access_config_change_request(dispatch.text):
-            if is_model_policy_admin(self._config, user_id):
-                return OrchestratorResult(text=access_change_command_guidance_text())
-            return OrchestratorResult(text=access_change_denied_text())
-
-        if is_global_memory_disclosure_request(dispatch.text) and not can_access_global_memory(
-            self._config,
-            dispatch.key,
-        ):
-            return OrchestratorResult(text=global_memory_denied_text())
-
         await self._ensure_docker()
 
         # _known_model_ids only covers Claude + Gemini IDs (refreshed on Gemini
@@ -1507,6 +1514,7 @@ class Orchestrator:
                 "permission_mode",
                 "reasoning_effort",
                 "cli_parameters",
+                "codex_app_server",
                 "model_policy",
                 "allowed_user_ids",
             )
@@ -1524,6 +1532,7 @@ class Orchestrator:
                     docker_container=self._cli_service._config.docker_container,
                     claude_cli_parameters=tuple(config.cli_parameters.claude),
                     codex_cli_parameters=tuple(config.cli_parameters.codex),
+                    codex_app_server="off" if config.docker.enabled else config.codex_app_server,
                     gemini_cli_parameters=tuple(config.cli_parameters.gemini),
                     antigravity_cli_parameters=tuple(config.cli_parameters.antigravity),
                     transcribe_command=config.transcription.audio_command,

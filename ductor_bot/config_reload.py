@@ -53,6 +53,7 @@ _HOT_RELOADABLE: frozenset[str] = frozenset(
         "heartbeat",
         "cleanup",
         "cli_parameters",
+        "codex_app_server",
         "model_policy",
         "allowed_user_ids",
         "allowed_group_ids",

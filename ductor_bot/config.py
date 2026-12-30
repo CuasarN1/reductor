@@ -6,7 +6,7 @@ import json
 import logging
 from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
@@ -528,6 +528,7 @@ class AgentConfig(BaseModel):
     memory_compaction: MemoryCompactionConfig = Field(default_factory=MemoryCompactionConfig)
     webhooks: WebhookConfig = Field(default_factory=WebhookConfig)
     api: ApiConfig = Field(default_factory=ApiConfig)
+    codex_app_server: Literal["off", "explicit", "auto"] = "off"
     cli_parameters: CLIParametersConfig = Field(default_factory=CLIParametersConfig)
     model_policy: ModelPolicyConfig = Field(default_factory=ModelPolicyConfig)
     image: ImageConfig = Field(default_factory=ImageConfig)

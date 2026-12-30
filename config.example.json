@@ -127,6 +127,7 @@
         "chat_id": 123456789,
         "allow_public": false
     },
+    "codex_app_server": "off",
     "cli_parameters": {
         "claude": ["--verbose", "--chrome"],
         "codex": [],

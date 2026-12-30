@@ -91,6 +91,7 @@ class AgentRequest:
     preferred_model: str = ""
     automatic_model: bool = False
     context_signature: str = ""
+    interactive: bool = False
     on_session_id: Callable[[str], None] | None = None
     on_process_start: Callable[[int], None] | None = None
     on_execution_target: Callable[[str, str, str], None] | None = None

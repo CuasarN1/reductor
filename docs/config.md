@@ -100,6 +100,7 @@ Changes take effect on the next CLI invocation (mtime-based cache invalidation, 
 | `cleanup` | `CleanupConfig` | see below | Daily file-retention cleanup |
 | `webhooks` | `WebhookConfig` | see below | Webhook HTTP server config |
 | `api` | `ApiConfig` | see below | Direct WebSocket API server config |
+| `codex_app_server` | `off`, `explicit`, `auto` | `off` | [Experimental Telegram follow-ups](codex-app-server.md) |
 | `cli_parameters` | `CLIParametersConfig` | see below | Provider-specific extra CLI flags |
 | `image` | `ImageConfig` | see below | Incoming image processing settings |
 | `timeouts` | `TimeoutConfig` | see below | Path-specific timeout policy (`normal`, `background`, `subagent`) |
@@ -510,7 +511,7 @@ Hot-reloadable top-level fields:
 - `cli_timeout`, `max_budget_usd`, `max_turns`, `max_session_messages`
 - `idle_timeout_minutes`, `session_age_warning_hours`, `daily_reset_hour`, `daily_reset_enabled`
 - `permission_mode`, `file_access`, `user_timezone`
-- `streaming`, `heartbeat`, `cleanup`, `cli_parameters`, `model_policy`, `scene`, `image`, `language`
+- `streaming`, `heartbeat`, `cleanup`, `cli_parameters`, `codex_app_server`, `model_policy`, `scene`, `image`, `language`
 - `allowed_user_ids`, `allowed_group_ids`, `group_mention_only`
 
 Current non-hot fields that often surprise people:

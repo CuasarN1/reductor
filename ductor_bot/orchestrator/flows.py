@@ -255,6 +255,7 @@ async def _prepare_normal(  # noqa: C901, PLR0912
         context_window_override=context_window,
         context_signature=signature,
         inherit_topic_context=key.transport == "tg",
+        interactive=True,
         model_selection_origin=model_selection_origin,
         chat_id=key.chat_id,
         topic_id=key.topic_id,

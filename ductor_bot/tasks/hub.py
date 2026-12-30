@@ -1066,6 +1066,7 @@ class TaskHub:
                 user_id=entry.user_id,
                 transport=entry.transport,
                 process_label=f"task:{entry.task_id}",
+                interactive=True,
                 timeout_seconds=timeout,
                 resume_session=resume_session,
                 on_session_id=lambda sid: self._save_task_fields(entry, session_id=sid),

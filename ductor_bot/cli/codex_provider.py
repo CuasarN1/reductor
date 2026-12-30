@@ -8,6 +8,7 @@ import json
 import logging
 import time
 from collections.abc import AsyncGenerator, Sequence
+from contextlib import aclosing
 from pathlib import Path
 from shutil import copy2, which
 from typing import TYPE_CHECKING
@@ -37,7 +38,9 @@ from ductor_bot.cli.stream_events import (
 from ductor_bot.cli.types import CLIResponse
 
 if TYPE_CHECKING:
+    from ductor_bot.cli.codex_steering import CodexTurns
     from ductor_bot.cli.timeout_controller import TimeoutController
+    from ductor_bot.cli.types import AgentRequest
 
 logger = logging.getLogger(__name__)
 
@@ -242,6 +245,22 @@ class CodexCLI(BaseCLI):
             ),
             provider_label="Codex",
         )
+
+    async def send_interactive(
+        self, request: AgentRequest, turns: CodexTurns
+    ) -> AsyncGenerator[StreamEvent, None]:
+        from ductor_bot.cli.codex_app_server import stream_turn
+
+        started = time.time()
+        prompt = self._compose_prompt(request.prompt)
+        async with aclosing(stream_turn(self._cli, self._config, request, prompt, turns)) as events:
+            async for event in events:
+                if isinstance(event, ResultEvent) and not event.is_error:
+                    files = _collect_codex_generated_image_files(
+                        self._generated_output_dir(), event.session_id, started
+                    )
+                    event.result = _append_file_tags(event.result, files)
+                yield event
 
     async def send_streaming(
         self,

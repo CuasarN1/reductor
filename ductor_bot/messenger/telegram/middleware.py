@@ -259,6 +259,7 @@ class SequentialMiddleware(BaseMiddleware):
         self._abort_handler: AbortHandler | None = None
         self._abort_all_handler: AbortAllHandler | None = None
         self._quick_command_handler: QuickCommandHandler | None = None
+        self._steer_handler: Callable[[Message], Awaitable[bool]] | None = None
         self._pending: dict[int, list[_QueueEntry]] = {}
         self._entry_counter = 0
         self._bot: Bot | None = None
@@ -294,6 +295,9 @@ class SequentialMiddleware(BaseMiddleware):
     def set_abort_all_handler(self, handler: AbortAllHandler) -> None:
         """Register a callback invoked for 'stop all' triggers *before* the lock."""
         self._abort_all_handler = handler
+
+    def set_steer_handler(self, handler: Callable[[Message], Awaitable[bool]]) -> None:
+        self._steer_handler = handler
 
     def set_quick_command_handler(self, handler: QuickCommandHandler) -> None:
         """Register a callback for read-only commands dispatched *before* the lock."""
@@ -385,6 +389,14 @@ class SequentialMiddleware(BaseMiddleware):
 
         return False
 
+    async def _before_dedup(self, chat_id: int, text: str, event: Message) -> bool:
+        if await self._check_abort(chat_id, text, event):
+            return True
+        if self._quick_command_handler and is_quick_command(text, self._bot_username):
+            logger.debug("Quick command bypass cmd=%s", text)
+            return await self._quick_command_handler(chat_id, event)
+        return False
+
     def _is_unaddressed_group(self, event: Message) -> bool:
         """True if this group message is not addressed to us and must be dropped.
 
@@ -429,22 +441,17 @@ class SequentialMiddleware(BaseMiddleware):
         chat_id = event.chat.id
         text = (event.text or "").strip()
 
-        if text and await self._check_abort(chat_id, text, event):
+        if text and await self._before_dedup(chat_id, text, event):
             return None
-
-        if self._quick_command_handler and text and is_quick_command(text, self._bot_username):
-            logger.debug("Quick command bypass cmd=%s", text)
-            handled = await self._quick_command_handler(chat_id, event)
-            if handled:
-                return None
 
         dedup_key = build_dedup_key(chat_id, event.message_id)
         if self._dedup.check(dedup_key):
             logger.debug("Message deduplicated msg_id=%d", event.message_id)
             return None
 
-        session_key = get_session_key(event)
-        return await self._run_under_lock(handler, event, data, chat_id, session_key)
+        if text and self._steer_handler and await self._steer_handler(event):
+            return None
+        return await self._run_under_lock(handler, event, data, chat_id, get_session_key(event))
 
     # -- Internal helpers ------------------------------------------------------
 

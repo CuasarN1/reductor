@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from ductor_bot.infra.process_tree import (
@@ -21,7 +22,7 @@ _PRESERVED_LABEL_PREFIXES: tuple[str, ...] = ("task:", "task_result:", "ns:")
 # Lifecycle for these subprocesses is owned by /tasks, /sessions, or TaskHub.cancel().
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, eq=False)
 class TrackedProcess:
     """A registered subprocess with metadata."""
 
@@ -30,6 +31,7 @@ class TrackedProcess:
     label: str
     topic_id: int | None = None
     registered_at: float = field(default_factory=time.time)
+    request_interrupt: Callable[[], bool] | None = None
 
 
 class ProcessRegistry:
@@ -195,7 +197,7 @@ class ProcessRegistry:
         self._aborted_labels.discard((chat_id, label))
 
     def interrupt_all(self, chat_id: int) -> int:
-        """Send SIGINT to every active process for *chat_id*.
+        """Interrupt each active CLI process for *chat_id*.
 
         Unlike :meth:`kill_all` this does NOT terminate or unregister the
         processes — it sends a soft interrupt so the CLI can cancel the
@@ -209,6 +211,9 @@ class ProcessRegistry:
         count = 0
         for tracked in entries:
             if tracked.process.returncode is not None:
+                continue
+            if tracked.request_interrupt and tracked.request_interrupt():
+                count += 1
                 continue
             interrupt_process(tracked.process.pid)
             logger.debug(

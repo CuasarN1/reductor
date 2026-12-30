@@ -482,3 +482,12 @@ unavailable = "Context metadata is unavailable for this model."
 status = "Model: {model}\nChoice: {choice}\n{details}\nUse /context auto, /context max, or /context <tokens>."
 invalid = "Invalid context choice: {reason}"
 updated = "Context choice {choice} saved for {model}; it applies to the next turn."
+
+[steer]
+help = "Usa /steer texto o /steer task:ID texto."
+accepted = "Codex ha aceptado la aclaración para la tarea actual."
+inactive = "No hay una tarea activa de Codex que coincida. No se envió el mensaje."
+rejected = "Codex rechazó la aclaración. No se añadió a la cola."
+uncertain = "Entrega sin confirmar. Revisa el resultado antes de reenviar el mensaje."
+limits_unavailable = "Los límites de Codex no están disponibles aquí."
+remaining = "Queda el {percent}% del límite de Codex para el periodo de {minutes} minutos."

@@ -8,11 +8,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 from ductor_bot.cli.base import CLIConfig
+from ductor_bot.cli.codex_steering import CodexTurns
 from ductor_bot.cli.factory import create_cli
 from ductor_bot.cli.stream_events import (
     AssistantTextDelta,
@@ -115,6 +116,7 @@ class CLIServiceConfig:
     docker_container: str = ""
     claude_cli_parameters: tuple[str, ...] = ()
     codex_cli_parameters: tuple[str, ...] = ()
+    codex_app_server: str = "off"
     gemini_cli_parameters: tuple[str, ...] = ()
     antigravity_cli_parameters: tuple[str, ...] = ()
     agent_name: str = "main"
@@ -154,6 +156,7 @@ class CLIService:
             Callable[[str, str, str, int | None, str, str, bool], str | None] | None
         ) = None
         self._process_registry = process_registry
+        self.codex_turns = CodexTurns(self.dispatch_denial)
 
     def update_available_providers(self, providers: frozenset[str]) -> None:
         self._available_providers = providers
@@ -196,12 +199,23 @@ class CLIService:
             return request.model_override or f"<{request.provider_override} default>"
         return request.model_override or self._config.default_model
 
+    def _interactive_codex(self, request: AgentRequest) -> bool:
+        return bool(
+            request.interactive
+            and self._config.codex_app_server in {"explicit", "auto"}
+            and request.transport == "tg"
+            and request.user_id
+            and not self._config.docker_container
+            and not self._config.codex_cli_parameters
+            and self.resolve_provider(request)[0] == "codex"
+        )
+
     async def execute(self, request: AgentRequest) -> AgentResponse:
         """Execute a CLI call."""
         if denial := self.dispatch_denial(request):
             return AgentResponse(result=denial, is_error=True)
 
-        if request.on_session_id is not None:
+        if request.on_session_id is not None or self._interactive_codex(request):
             return await self.execute_streaming(request)
         cli = self._make_cli(request)
         logger.info(
@@ -258,6 +272,21 @@ class CLIService:
         self._log_call(request, agent_resp, elapsed_ms)
         return agent_resp
 
+    def _stream(self, cli: BaseCLI, request: AgentRequest) -> AsyncGenerator[StreamEvent, None]:
+        if self._interactive_codex(request):
+            from ductor_bot.cli.codex_provider import CodexCLI
+
+            if not isinstance(cli, CodexCLI):
+                raise RuntimeError("Unexpected provider for Codex App Server")
+            return cli.send_interactive(request, self.codex_turns)
+        return cli.send_streaming(
+            prompt=request.prompt,
+            resume_session=request.resume_session,
+            continue_session=request.continue_session,
+            timeout_seconds=request.timeout_seconds,
+            timeout_controller=request.timeout_controller,
+        )
+
     async def execute_streaming(  # noqa: PLR0913
         self,
         request: AgentRequest,
@@ -291,14 +320,9 @@ class CLIService:
         )
 
         stream = None
+        close_stream = request.on_session_id is not None or self._interactive_codex(request)
         try:
-            stream = cli.send_streaming(
-                prompt=request.prompt,
-                resume_session=request.resume_session,
-                continue_session=request.continue_session,
-                timeout_seconds=request.timeout_seconds,
-                timeout_controller=request.timeout_controller,
-            )
+            stream = self._stream(cli, request)
             async for event in stream:
                 if self._request_was_aborted(request):
                     logger.info("Streaming aborted mid-stream chat=%d", request.chat_id)
@@ -316,7 +340,7 @@ class CLIService:
             )
             stream_error = True
         finally:
-            if request.on_session_id is not None and stream is not None:
+            if stream is not None and close_stream:
                 await stream.aclose()
 
         if stream_error or result_event is None:

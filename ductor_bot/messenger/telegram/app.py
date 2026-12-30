@@ -255,11 +255,7 @@ class TelegramBot:
             topic_names=self._topic_names,
             group_mention_only=config.group_mention_only,
         )
-        self._sequential.set_bot(self._bot)
-        self._sequential.set_interrupt_handler(self._on_interrupt)
-        self._sequential.set_abort_handler(self._on_abort)
-        self._sequential.set_abort_all_handler(self._on_abort_all)
-        self._sequential.set_quick_command_handler(self._on_quick_command)
+        self._wire_sequential()
         on_rejected = self._on_group_rejected
         auth = AuthMiddleware(
             allowed,
@@ -282,6 +278,14 @@ class TelegramBot:
         self._register_member_handlers()
         self._dp.include_router(self._router)
         self._dp.startup.register(self._on_startup)
+
+    def _wire_sequential(self) -> None:
+        self._sequential.set_bot(self._bot)
+        self._sequential.set_interrupt_handler(self._on_interrupt)
+        self._sequential.set_abort_handler(self._on_abort)
+        self._sequential.set_abort_all_handler(self._on_abort_all)
+        self._sequential.set_quick_command_handler(self._on_quick_command)
+        self._sequential.set_steer_handler(self._on_steer)
 
     @property
     def _orch(self) -> Orchestrator:
@@ -985,6 +989,27 @@ class TelegramBot:
             await self._on_showfiles(message)
             return True
         return None
+
+    async def _on_steer(self, message: Message) -> bool:
+        from ductor_bot.messenger.telegram.steering import steer_message
+
+        if self._orchestrator is None:
+            return False
+        reply = await steer_message(self._orchestrator, message, self._bot_username)
+        if reply is None:
+            return False
+        # A failed Telegram receipt must never send the same input a second time.
+        try:
+            await self._bot.send_message(
+                chat_id=message.chat.id,
+                text=reply,
+                parse_mode=None,
+                message_thread_id=get_thread_id(message),
+                reply_parameters=ReplyParameters(message_id=message.message_id),
+            )
+        except (TelegramAPIError, OSError):
+            logger.warning("Failed to deliver Codex steering receipt")
+        return True
 
     async def _on_quick_command(self, chat_id: int, message: Message) -> bool:
         """Handle a read-only command without the sequential lock.
