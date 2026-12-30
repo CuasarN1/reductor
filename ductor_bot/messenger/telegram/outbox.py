@@ -70,7 +70,8 @@ def _validate_item(raw: bytes, delivery_id: str) -> dict[str, Any]:
     ):
         raise ValueError("Invalid outbox schema")
     if "transport" in item and (
-        item["transport"] != "tg" or type(item["task_id"]) is not str
+        item["transport"] != "tg"
+        or type(item["task_id"]) is not str
         or (item["user_id"] is not None and not _routing_integer(item["user_id"]))
     ):
         raise ValueError("Invalid outbox actor scope")
@@ -201,11 +202,7 @@ async def _drain_locked(  # noqa: C901 -- explicit receipt/send/retry transition
     sent = 0
     with ReceiptDirectory(root, guard=owner.assert_owned) as directory:
         directory.recover_publications(_validate_item)
-        paths = sorted(
-            name
-            for name in os.listdir(directory.fd)  # noqa: PTH208 -- enumerate the pinned fd, not a pathname
-            if name.endswith(".json")
-        )
+        paths = sorted(name for name in directory.names() if name.endswith(".json"))
     attempted = 0
     for name in paths:
         if attempted >= limit:
@@ -348,9 +345,9 @@ def _quiescent_queues(
         elif name == ".drain.lock":
             if (
                 not stat.S_ISREG(info[2])
-                or info[3] != os.geteuid()
+                or (os.name != "nt" and info[3] != os.geteuid())
                 or info[4] != 1
-                or stat.S_IMODE(info[2]) != 0o600
+                or (os.name != "nt" and stat.S_IMODE(info[2]) != 0o600)
             ):
                 raise ValueError("Unsafe outbox drain lock")
         elif name not in {"sent", "retry"} and not re.fullmatch(r"\.receipt-[0-9a-f]{32}", name):

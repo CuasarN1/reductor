@@ -18,6 +18,7 @@ import os
 import re
 import secrets
 import stat
+import sys
 from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
@@ -124,7 +125,7 @@ def _regular(info: os.stat_result, links: int = 1) -> None:
         raise ValueError("Unsafe receipt type/owner/mode/link count")
 
 
-class ReceiptDirectory:
+class PosixReceiptDirectory:
     """Pin every ancestor and re-open the canonical chain at IO boundaries."""
 
     def __init__(
@@ -270,6 +271,13 @@ class ReceiptDirectory:
             except BaseException:
                 self._authority_lost = True
                 raise
+
+    def names(self) -> list[str]:
+        self.check()
+        return os.listdir(self.fd)  # noqa: PTH208 -- pinned directory
+
+    def _stat(self, name: str) -> os.stat_result:
+        return os.stat(name, dir_fd=self.fd, follow_symlinks=False)
 
     def inventory(self) -> dict[str, tuple[int, ...]]:
         """Observe all names and inode signatures under the held directory lock.
@@ -464,11 +472,11 @@ class ReceiptDirectory:
         """
         import logging
 
-        for name in sorted(os.listdir(self.fd)):  # noqa: PTH208 -- pinned directory
+        for name in sorted(self.names()):
             if not re.fullmatch(r"\.receipt-[0-9a-f]{32}", name):
                 continue
             self.check()
-            info = os.stat(name, dir_fd=self.fd, follow_symlinks=False)
+            info = self._stat(name)
             if info.st_nlink == 2:
                 continue  # Only canonical queue reads may validate a linked pair.
             try:
@@ -524,3 +532,160 @@ class ReceiptDirectory:
     ) -> None:
         """No pathname compare-and-unlink can protect an uncooperative writer."""
         raise RuntimeError("Receipt deletion disabled; retain payload and exact sent proof")
+
+
+def _check_windows_entry(info: os.stat_result, *, directory: bool = False) -> None:
+    if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise ValueError("Reparse point in receipt path")
+    if directory:
+        if not stat.S_ISDIR(info.st_mode):
+            raise ValueError("Invalid receipt directory")
+    elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ValueError("Invalid receipt file or link count")
+
+
+class WindowsReceiptDirectory(PosixReceiptDirectory):
+    """Use a byte-range lock and same-directory Windows renames.
+
+    Windows has no dir_fd API. Recheck all ancestors before each operation and
+    reject reparse points. Directory access is governed by the user's ACL.
+    """
+
+    _lock_name = ".receipts.lock"
+
+    def __enter__(self) -> Self:
+        from ductor_bot.tasks.ownership import RegistryOwner
+
+        self._parents: dict[Path, tuple[int, int]] = {}
+        for path in (*reversed(self.path.parents), self.path):
+            if self.create and path != Path(self.path.anchor):
+                path.mkdir(exist_ok=True)
+            info = path.lstat()
+            _check_windows_entry(info, directory=True)
+            self._parents[path] = identity(info)
+        self._owner = RegistryOwner(self.path / self._lock_name)
+        try:
+            self.check()
+        except BaseException:
+            self._owner.close()
+            raise
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._valid = False
+        self._owner.close()
+
+    def _check(self) -> None:
+        if self.guard is not None:
+            self.guard()
+        for path, expected in self._parents.items():
+            current = path.lstat()
+            _check_windows_entry(current, directory=True)
+            if identity(current) != expected:
+                raise ValueError("Receipt directory rotated")
+        self._owner.assert_owned()
+
+    def names(self) -> list[str]:
+        self.check()
+        names = [p.name for p in self.path.iterdir() if p.name != self._lock_name]
+        self.check()
+        return names
+
+    def inventory(self) -> dict[str, tuple[int, ...]]:
+        result = {}
+        for name in self.names():
+            info = self._stat(name)
+            _check_windows_entry(info, directory=name in {"sent", "retry"})
+            result[name] = _signature(info)
+        self.check()
+        return result
+
+    def _stat(self, name: str) -> os.stat_result:
+        return (self.path / name).lstat()
+
+    def _read_file(self, name: str, *, links: int = 1, temporary: bool = False) -> bytes | None:
+        pattern = r"\.receipt-[0-9a-f]{32}" if temporary else r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,239}"
+        if (
+            links != 1
+            or not re.fullmatch(pattern, name)
+            or ".." in name
+            or name.endswith(".")
+            or re.fullmatch(
+                r"CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]", name.split(".", maxsplit=1)[0], re.IGNORECASE
+            )
+        ):
+            raise ValueError("Invalid Windows receipt filename")
+        self.check()
+        try:
+            before = self._stat(name)
+        except FileNotFoundError:
+            self.check()
+            return None
+        _check_windows_entry(before)
+        with (self.path / name).open("rb") as stream:
+            opened = os.fstat(stream.fileno())
+            _check_windows_entry(opened)
+            if identity(opened) != identity(before):
+                raise ValueError("Receipt replaced during open")
+            raw = stream.read()
+        if _signature(before) != _signature(self._stat(name)):
+            raise ValueError("Receipt changed during read")
+        self.check()
+        return raw
+
+    def read_publication(self, name: str, validate: Callable[[bytes, str], object]) -> bytes | None:
+        return self.read(name)
+
+    def _publish(self, temporary: str, target: str, info: os.stat_result, *, replace: bool) -> None:
+        self.check()
+        current = self._stat(temporary)
+        _check_windows_entry(current)
+        if _signature(current) != _signature(info):
+            raise ValueError("Private receipt changed before publication")
+        source = self.path / temporary
+        destination = self.path / target
+        if replace:
+            source.replace(destination)
+        else:
+            # Windows rename fails atomically if destination already exists.
+            source.rename(destination)
+        self.check()
+        published = self._stat(target)
+        _check_windows_entry(published)
+        if identity(info) != identity(published):
+            raise ValueError("Receipt replaced during commit")
+
+    def write(
+        self, name: str, raw: bytes, previous: bytes | None, *, exclusive: bool = False
+    ) -> None:
+        if exclusive and previous is not None:
+            raise ValueError("Exclusive publication requires absent target")
+        self._unchanged(name, previous)
+        temporary = ".receipt-" + secrets.token_hex(16)
+        try:
+            with (self.path / temporary).open("xb") as stream:
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+                inode = identity(os.fstat(stream.fileno()))
+            info = self._stat(temporary)
+            if identity(info) != inode:
+                raise ValueError("Private receipt changed")  # noqa: TRY301
+            self._unchanged(name, previous)
+            self._publish(temporary, name, info, replace=previous is not None)
+        except BaseException:
+            self._valid = False
+            raise
+
+    def _recover_one(self, name: str, raw: bytes, info: os.stat_result, target: str) -> None:
+        if self._read_file(name, temporary=True) != raw:
+            raise ValueError("Private publication changed before recovery")
+        with (self.path / name).open("r+b") as stream:
+            os.fsync(stream.fileno())
+        self._publish(name, target, info, replace=False)
+
+
+if sys.platform == "win32":
+    ReceiptDirectory = WindowsReceiptDirectory
+else:
+    ReceiptDirectory = PosixReceiptDirectory
