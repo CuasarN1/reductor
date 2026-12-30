@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -10,12 +11,16 @@ import pytest
 
 from ductor_bot.cli.process_registry import ProcessRegistry
 from ductor_bot.cli.service import CLIService, CLIServiceConfig
-from ductor_bot.cli.types import CLIResponse
+from ductor_bot.cli.stream_events import ResultEvent
 from ductor_bot.config import ModelPolicyConfig, ModelPolicyRule, ModelRegistry
 from ductor_bot.model_policy import SelectedModelTarget
 from ductor_bot.tasks.hub import TaskHub
 from ductor_bot.tasks.models import TaskSubmit
 from ductor_bot.tasks.registry import TaskRegistry
+
+
+async def _done(**_kwargs: object) -> AsyncIterator[ResultEvent]:
+    yield ResultEvent(type="result", result="done", session_id="sess-1")
 
 
 def _service(policy: ModelPolicyConfig) -> CLIService:
@@ -95,7 +100,6 @@ async def test_submit_then_resume_reuses_allowed_infrastructure_model(tmp_path: 
         )
     )
     hub, registry = _hub(tmp_path, service)
-    cli_response = CLIResponse(result="done", session_id="sess-1")
 
     async def route(_submit: TaskSubmit, _saved: SelectedModelTarget | None) -> SelectedModelTarget:
         return SelectedModelTarget(provider="claude", model="sonnet")
@@ -103,8 +107,8 @@ async def test_submit_then_resume_reuses_allowed_infrastructure_model(tmp_path: 
     hub.set_route_handler("main", route)
 
     with patch("ductor_bot.cli.service.create_cli") as create_cli:
-        cli = AsyncMock()
-        cli.send.return_value = cli_response
+        cli = MagicMock()
+        cli.send_streaming.side_effect = _done
         create_cli.return_value = cli
 
         task_id = hub.submit(_submit())
@@ -121,7 +125,7 @@ async def test_submit_then_resume_reuses_allowed_infrastructure_model(tmp_path: 
     entry = registry.get(task_id)
     assert entry is not None
     assert entry.status == "done"
-    assert cli.send.await_count == 2
+    assert cli.send_streaming.call_count == 2
     assert create_cli.call_count == 2
     await hub.shutdown()
 
@@ -143,8 +147,8 @@ async def test_routed_submit_persists_target_reasoning_and_identity(tmp_path: Pa
     submit.model_selection_origin = "infrastructure"
 
     with patch("ductor_bot.cli.service.create_cli") as create_cli:
-        cli = AsyncMock()
-        cli.send.return_value = CLIResponse(result="done", session_id="sess-1")
+        cli = MagicMock()
+        cli.send_streaming.side_effect = _done
         create_cli.return_value = cli
         task_id = await hub.submit_routed(submit)
         await asyncio.sleep(0.1)
@@ -185,13 +189,13 @@ async def test_capacity_rejection_skips_router_and_artifact_creation(tmp_path: P
     hub.set_route_handler("main", route)
     release = asyncio.Event()
 
-    async def _block_execution(*_args: object, **_kwargs: object) -> CLIResponse:
+    async def _block_execution(*_args: object, **_kwargs: object) -> AsyncIterator[ResultEvent]:
         await release.wait()
-        return CLIResponse(result="done", session_id="sess-1")
+        yield ResultEvent(type="result", result="done", session_id="sess-1")
 
     with patch("ductor_bot.cli.service.create_cli") as create_cli:
-        cli = AsyncMock()
-        cli.send.side_effect = _block_execution
+        cli = MagicMock()
+        cli.send_streaming.side_effect = _block_execution
         create_cli.return_value = cli
         hub.submit(_submit())
         await asyncio.sleep(0)
@@ -231,8 +235,8 @@ async def test_routed_resume_pins_model_and_can_lower_reasoning(tmp_path: Path) 
     hub.set_route_handler("main", route)
 
     with patch("ductor_bot.cli.service.create_cli") as create_cli:
-        cli = AsyncMock()
-        cli.send.return_value = CLIResponse(result="done", session_id="sess-1")
+        cli = MagicMock()
+        cli.send_streaming.side_effect = _done
         create_cli.return_value = cli
         task_id = await hub.submit_routed(_submit())
         await asyncio.sleep(0.1)
@@ -275,27 +279,27 @@ async def test_concurrent_routed_resume_classifies_only_once(tmp_path: Path) -> 
     hub.set_route_handler("main", _route)
     execution_calls = 0
 
-    async def _execute(*_args: object, **_kwargs: object) -> CLIResponse:
+    async def _execute(*_args: object, **_kwargs: object) -> AsyncIterator[ResultEvent]:
         nonlocal execution_calls
         execution_calls += 1
         if execution_calls == 2:
             resumed_execution_started.set()
             await release_resumed_execution.wait()
-        return CLIResponse(result="done", session_id="sess-1")
+        yield ResultEvent(type="result", result="done", session_id="sess-1")
 
     with patch("ductor_bot.cli.service.create_cli") as create_cli:
-        cli = AsyncMock()
-        cli.send.side_effect = _execute
+        cli = MagicMock()
+        cli.send_streaming.side_effect = _execute
         create_cli.return_value = cli
         task_id = await hub.submit_routed(_submit())
         await asyncio.sleep(0.1)
 
         first = asyncio.create_task(hub.resume_routed(task_id, "first", parent_agent="main"))
-        await resume_route_entered.wait()
+        await asyncio.wait_for(resume_route_entered.wait(), timeout=5)
         second = asyncio.create_task(hub.resume_routed(task_id, "second", parent_agent="main"))
         release_resume_route.set()
         await first
-        await resumed_execution_started.wait()
+        await asyncio.wait_for(resumed_execution_started.wait(), timeout=5)
 
         with pytest.raises(ValueError, match=r"still running|already running"):
             await second

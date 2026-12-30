@@ -61,6 +61,14 @@ def _make_tg_bot(
     return tg_bot, bot_instance  # type: ignore[return-value]
 
 
+_test_home = Path()
+
+
+@pytest.fixture(autouse=True)
+def _isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(globals(), "_test_home", tmp_path.resolve())
+
+
 def _make_orchestrator(
     *,
     handle_message_text: str = "Response",
@@ -80,7 +88,7 @@ def _make_orchestrator(
 
     paths = MagicMock()
     paths.workspace = Path("/tmp/test-workspace")
-    paths.ductor_home = Path("/tmp/test-ductor")
+    paths.ductor_home = _test_home / "test-ductor"
     paths.telegram_files_dir = Path("/tmp/test-workspace/telegram_files")
     orch.paths = paths
     return orch

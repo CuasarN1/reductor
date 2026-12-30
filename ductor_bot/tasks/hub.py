@@ -6,10 +6,11 @@ import asyncio
 import contextlib
 import logging
 import re
+import secrets
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from dataclasses import replace
+from dataclasses import asdict, replace
 from typing import TYPE_CHECKING
 
 from ductor_bot.config import AUTO_MODEL_SELECTOR
@@ -36,7 +37,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _FINISHED = frozenset({"done", "failed", "cancelled"})
-_RESUMABLE = frozenset({"done", "failed", "cancelled", "waiting"})
+_RESUMABLE = frozenset({"done", "failed", "cancelled", "waiting", "interrupted", "blocked"})
 _MAINTENANCE_INTERVAL = 5 * 3600  # 5 hours
 
 TaskResultCallback = Callable[[TaskResult], Awaitable[None]]
@@ -128,6 +129,10 @@ class TaskHub:
         config: TasksConfig,
         process_registry: ProcessRegistry | None = None,
     ) -> None:
+        registry.acquire_owner()
+        self._stopping = False
+        self._paused_agents: set[str] = set()
+        self._delivering: set[str] = set()
         self._registry = registry
         self._paths = paths
         self._cli_service = cli_service
@@ -152,6 +157,9 @@ class TaskHub:
         self._process_registry = process_registry
         self._agent_process_registries: dict[str, ProcessRegistry] = {}
         self._pending_deliveries: set[asyncio.Task[None]] = set()
+        for entry in registry.list_all():
+            if entry.status in {"running", "recovering"}:
+                registry.update_status(entry.task_id, "failed", interrupted=True, error="Service interrupted")
 
     def start_maintenance(self) -> None:
         """Start periodic orphan cleanup (call once after bot startup)."""
@@ -179,6 +187,7 @@ class TaskHub:
     def set_cli_service(self, agent_name: str, cli: CLIService) -> None:
         """Register a per-agent CLI service for task execution."""
         self._cli_services[agent_name] = cli
+        self._paused_agents.discard(agent_name)
 
     def set_agent_process_registry(
         self, agent_name: str, process_registry: ProcessRegistry
@@ -209,6 +218,8 @@ class TaskHub:
         self._notification_chats[agent_name] = chat_id
 
     def _check_enabled(self) -> None:
+        if self._stopping:
+            raise ValueError("Task system is stopping")
         if not self._config.enabled:
             msg = "Task system is disabled"
             raise ValueError(msg)
@@ -378,6 +389,12 @@ class TaskHub:
             f"Current follow-up: {follow_up}"
         )
 
+    def _check_resume_ready(self, entry: TaskEntry) -> None:
+        if entry.pending_result is not None:
+            raise ValueError("Task result delivery is still pending")
+        if entry.process_pid and self._process_may_be_alive(entry.process_pid):
+            raise ValueError("Previous task process has not been confirmed stopped")
+
     def resume(
         self,
         task_id: str,
@@ -416,6 +433,19 @@ class TaskHub:
         if inflight and inflight.asyncio_task and not inflight.asyncio_task.done():
             msg = f"Task '{task_id}' is already running"
             raise ValueError(msg)
+
+        self._check_resume_ready(entry)
+
+        self._check_submit_capacity(
+            TaskSubmit(
+                chat_id=entry.chat_id,
+                prompt="",
+                message_id=0,
+                thread_id=entry.thread_id,
+                parent_agent=entry.parent_agent,
+                priority=entry.priority,
+            )
+        )
 
         if fresh_context and not _routed:
             follow_up = self._continuation(self._checkpoint(task_id), follow_up)
@@ -464,7 +494,12 @@ class TaskHub:
             if parent_agent and parent_agent != entry.parent_agent:
                 raise ValueError("Not authorized to resume this task")
             _check_owner(entry)
-            progress = self._checkpoint(task_id) if entry.interrupted else None
+            self._check_resume_ready(entry)
+            progress = (
+                self._checkpoint(task_id)
+                if entry.interrupted or entry.status == "interrupted"
+                else None
+            )
             agent_name = entry.parent_agent
             handler = self._route_handlers.get(agent_name)
             if handler is None:
@@ -560,11 +595,18 @@ class TaskHub:
         """Create the asyncio task and register it in-flight."""
         inflight = TaskInFlight(entry=entry, routed=routed)
         atask = asyncio.create_task(
-            self._run(entry, prompt, thinking, resume_session=resume_session),
+            self._run(
+                entry, prompt, thinking, resume_session=resume_session
+            ),
             name=f"task:{entry.task_id}",
         )
         inflight.asyncio_task = atask
-        atask.add_done_callback(lambda _: self._in_flight.pop(entry.task_id, None))
+
+        def remove_finished(_: asyncio.Task[None]) -> None:
+            if self._in_flight.get(entry.task_id) is inflight:
+                self._in_flight.pop(entry.task_id, None)
+
+        atask.add_done_callback(remove_finished)
         self._in_flight[entry.task_id] = inflight
 
     async def forward_question(self, task_id: str, question: str) -> str:
@@ -648,12 +690,16 @@ class TaskHub:
         if inflight is None or inflight.asyncio_task is None or inflight.asyncio_task.done():
             logger.info("Cancel requested for non-running task id=%s", task_id)
             return False
+        if inflight.entry.pending_result is None:
+            self._save_task_fields(inflight.entry, cancel_requested=True)
         registry = self._resolve_process_registry(inflight.entry.parent_agent)
         if registry is not None:
             await registry.kill_for_task(task_id)
         inflight.asyncio_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await inflight.asyncio_task
+        if inflight.entry.pending_result is None and inflight.entry.status not in _FINISHED:
+            await self._finish_cancel(inflight.entry)
         logger.info("Task cancel accepted id=%s name='%s'", task_id, inflight.entry.name)
         return True
 
@@ -676,6 +722,10 @@ class TaskHub:
         ]
         if not targets:
             return 0
+        for task_id, _, _ in targets:
+            entry = self._registry.get(task_id)
+            if entry is not None and entry.pending_result is None:
+                self._save_task_fields(entry, cancel_requested=True)
         for task_id, parent_agent, _ in targets:
             registry = self._resolve_process_registry(parent_agent)
             if registry is not None:
@@ -684,8 +734,31 @@ class TaskHub:
         for atask in cancelled:
             atask.cancel()
         await asyncio.gather(*cancelled, return_exceptions=True)
+        for task_id, _, _ in targets:
+            entry = self._registry.get(task_id)
+            if entry is not None and entry.pending_result is None and entry.status not in _FINISHED:
+                await self._finish_cancel(entry)
         logger.info("Task cancel accepted for %d task(s) chat=%s", len(cancelled), chat_id)
         return len(cancelled)
+
+    def _finish_cancel(self, entry: TaskEntry) -> asyncio.Task[None]:
+        return self._start_final_delivery(
+            TaskResult(
+                task_id=entry.task_id,
+                chat_id=entry.chat_id,
+                parent_agent=entry.parent_agent,
+                name=entry.name,
+                prompt_preview=entry.prompt_preview,
+                result_text=_append_taskmemory("", self._registry.taskmemory_path(entry.task_id)),
+                status="cancelled",
+                elapsed_seconds=entry.elapsed_seconds,
+                provider=entry.provider,
+                model=entry.model,
+                session_id=entry.session_id,
+                original_prompt=entry.original_prompt,
+                thread_id=entry.thread_id,
+            )
+        )
 
     def active_tasks(self, chat_id: int | None = None) -> list[TaskEntry]:
         """Return in-flight task entries."""
@@ -698,8 +771,31 @@ class TaskHub:
             entries = [e for e in entries if e.chat_id == chat_id]
         return entries
 
+    async def interrupt_agent(self, agent_name: str) -> None:
+        """Pause this agent before its orchestrator tears down CLI processes."""
+        self._paused_agents.add(agent_name)
+        targets = [t for t in self._in_flight.values() if t.entry.parent_agent == agent_name]
+        for target in targets:
+            if target.entry.status in {"running", "recovering"}:
+                self._registry.update_status(target.entry.task_id, "interrupted")
+            registry = self._resolve_process_registry(agent_name)
+            if registry is not None:
+                await registry.kill_for_task(target.entry.task_id)
+        running = [t.asyncio_task for t in targets if t.asyncio_task and not t.asyncio_task.done()]
+        for task in running:
+            task.cancel()
+        await asyncio.gather(*running, return_exceptions=True)
+
     async def shutdown(self) -> None:
-        """Cancel all in-flight tasks and clean up."""
+        """Checkpoint interruption before terminating subprocesses or agent stacks."""
+        self._stopping = True
+        for inflight in list(self._in_flight.values()):
+            entry = inflight.entry
+            if entry.status in {"running", "recovering"}:
+                self._registry.update_status(entry.task_id, "interrupted", error="Service shutdown")
+            process_registry = self._resolve_process_registry(entry.parent_agent)
+            if process_registry is not None:
+                await process_registry.kill_for_task(entry.task_id)
         if self._maintenance_task and not self._maintenance_task.done():
             self._maintenance_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -715,26 +811,81 @@ class TaskHub:
             await asyncio.gather(*cancelled, return_exceptions=True)
         self._in_flight.clear()
         if self._pending_deliveries:
-            await asyncio.gather(*self._pending_deliveries, return_exceptions=True)
+            # The durable pending_result survives cancellation of slow parent delivery.
+            _, pending = await asyncio.wait(self._pending_deliveries, timeout=5)
+            for delivery in pending:
+                delivery.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+        self._registry.release_owner()
+
+    @staticmethod
+    def _process_may_be_alive(pid: int) -> bool:
+        if pid < 0:
+            return True  # Crash during launch: cannot prove that no process escaped.
+        from ductor_bot.infra.pidlock import _is_process_alive
+
+        return pid > 0 and _is_process_alive(pid)
+
+    def recover_pending(self) -> None:
+        """Recover pending delivery without restarting interrupted provider work."""
+        if self._stopping or not self._config.enabled:
+            return
+        for entry in self._registry.list_all():
+            if entry.parent_agent in self._paused_agents or entry.task_id in self._in_flight:
+                continue
+            if entry.parent_agent not in self._result_handlers:
+                continue
+            if entry.pending_result is not None:
+                if entry.task_id not in self._delivering:
+                    self._start_final_delivery(TaskResult(**entry.pending_result))
+                continue
+            if entry.status != "interrupted":
+                continue
+            if entry.cancel_requested:
+                if not self._process_may_be_alive(entry.process_pid):
+                    self._finish_cancel(entry)
+                continue
 
     async def _maintenance_loop(self) -> None:
-        """Periodically clean orphaned task entries/folders (every 5 hours)."""
-        try:
-            while True:
-                await asyncio.sleep(_MAINTENANCE_INTERVAL)
-                try:
-                    removed = self._registry.cleanup_orphans()
-                    if removed:
-                        logger.info("Task maintenance: removed %d orphan(s)", removed)
-                except Exception:
-                    logger.exception("Task maintenance failed (continuing)")
-        except asyncio.CancelledError:
-            pass
+        next_cleanup = time.monotonic() + _MAINTENANCE_INTERVAL
+        while True:
+            try:
+                self.recover_pending()
+                if time.monotonic() >= next_cleanup:
+                    self._registry.cleanup_orphans()
+                    next_cleanup = time.monotonic() + _MAINTENANCE_INTERVAL
+            except Exception:
+                logger.exception("Task maintenance failed (continuing)")
+            await asyncio.sleep(5)
 
     def _start_final_delivery(self, result: TaskResult) -> asyncio.Task[None]:
+        entry = self._registry.get(result.task_id)
+        assert entry is not None
+        if not result.chat_id and entry.transport == "tg":
+            result.notification_chat_id = self._notification_chats.get(entry.parent_agent, 0)
+            result.allow_injection = False
+        result.delivery_id = result.delivery_id or f"task-{entry.task_id}-{entry.run_id}"
+        result.transport = entry.transport
+        result.user_id = entry.user_id
+        result.task_folder = str(self._registry.task_folder(entry.task_id))
+        result.session_id = result.session_id or entry.session_id
+        self._registry.update_status(
+            result.task_id,
+            result.status,
+            pending_result=asdict(result),
+            interrupted=result.status in {"failed", "cancelled"},
+            session_id=result.session_id or entry.session_id,
+            completed_at=time.time(),
+            elapsed_seconds=result.elapsed_seconds,
+            error=result.error,
+            result_preview=result.result_text[:_RESULT_PREVIEW_LEN],
+            process_pid=0,
+        )
+        self._delivering.add(result.task_id)
         delivery_task = asyncio.create_task(self._deliver(result))
         self._pending_deliveries.add(delivery_task)
         delivery_task.add_done_callback(self._pending_deliveries.discard)
+        delivery_task.add_done_callback(lambda _: self._delivering.discard(result.task_id))
         return delivery_task
 
     async def _bind_task_target(self, entry: TaskEntry, request: AgentRequest) -> AgentRequest:
@@ -760,7 +911,7 @@ class TaskHub:
             # Validate direct retained-ID resumes before routing or binding anything.
             progress = (
                 self._checkpoint(entry.task_id)
-                if entry.interrupted and request.resume_session and not routed
+                if (entry.interrupted or entry.status == "interrupted") and request.resume_session and not routed
                 else None
             )
             if saved and (routed or handler is None):
@@ -857,7 +1008,28 @@ class TaskHub:
             )
             return proposed
 
-    async def _run(  # noqa: PLR0915
+    def _save_task_fields(self, entry: TaskEntry, **fields: object) -> None:
+        self._registry.update_status(entry.task_id, entry.status, **fields)
+
+    def _format_result(
+        self, entry: TaskEntry, status: str, result_text: str, session_id: str
+    ) -> str:
+        # Append TASKMEMORY.md content so the parent gets the full picture.
+        # Also include it on cancelled tasks (MED #1): partial work a
+        # sub-agent wrote before SIGTERM/SIGKILL must not be silently lost.
+        if status in {"done", "cancelled"}:
+            taskmemory = self._registry.taskmemory_path(entry.task_id)
+            result_text = _append_taskmemory(result_text, taskmemory)
+
+        # Append resume hint so the parent agent knows it can follow up
+        if status == "done" and session_id:
+            result_text += (
+                f"\n\n---\nTo continue this task's conversation, use:\n"
+                f'python3 tools/task_tools/resume_task.py {entry.task_id} "your follow-up"'
+            )
+        return result_text
+
+    async def _run(  # noqa: C901, PLR0915 -- execution and durable terminal transitions
         self,
         entry: TaskEntry,
         prompt: str,
@@ -885,7 +1057,9 @@ class TaskHub:
                 context_window_override=entry.context_window,
                 inherit_topic_context=entry.inherit_context,
                 model_selection_origin=(
-                    "infrastructure" if resume_session is not None else entry.model_selection_origin
+                    "infrastructure"
+                    if resume_session is not None
+                    else entry.model_selection_origin
                 ),
                 chat_id=entry.chat_id,
                 topic_id=entry.thread_id,
@@ -894,6 +1068,14 @@ class TaskHub:
                 process_label=f"task:{entry.task_id}",
                 timeout_seconds=timeout,
                 resume_session=resume_session,
+                on_session_id=lambda sid: self._save_task_fields(entry, session_id=sid),
+                on_process_start=lambda pid: self._save_task_fields(entry, process_pid=pid),
+                on_execution_target=lambda provider, model, effort: self._save_task_fields(
+                    entry,
+                    provider=provider,
+                    model=model,
+                    thinking=effort,
+                ),
             )
 
             request = await self._bind_task_target(entry, request)
@@ -908,13 +1090,24 @@ class TaskHub:
                     error="",
                     result_preview="",
                     last_question="",
+                    run_id=secrets.token_hex(16),
+                    process_pid=0,
+                    cancel_requested=False,
                 )
             binding = False
             entry = self._registry.get(entry.task_id) or entry
             inflight = self._in_flight.get(entry.task_id)
             if inflight is not None:
                 inflight.entry = entry
+            self._save_task_fields(entry, process_pid=-1)
             response = await cli.execute(request)
+            if entry.cancel_requested:
+                final_delivery_started = True
+                await asyncio.shield(self._finish_cancel(entry))
+                return
+            if self._stopping or entry.parent_agent in self._paused_agents:
+                self._registry.update_status(entry.task_id, "interrupted")
+                return
 
             elapsed = time.monotonic() - t0
             has_pending = bool(inflight and inflight.has_pending_question)
@@ -926,33 +1119,12 @@ class TaskHub:
             if status in {"done", "waiting"} and response.session_id:
                 session_id = response.session_id
 
-            self._registry.update_status(
-                entry.task_id,
-                status,
-                session_id=session_id,
-                interrupted=status in {"failed", "cancelled"},
-                completed_at=time.time(),
-                elapsed_seconds=elapsed,
-                error=error,
-                result_preview=(response.result or "")[:_RESULT_PREVIEW_LEN],
-                num_turns=total_turns,
-            )
+            # Final status and full delivery payload are committed together below.
+            entry.num_turns = total_turns
 
             result_text = response.result or ""
 
-            # Append TASKMEMORY.md content so the parent gets the full picture.
-            # Also include it on cancelled tasks (MED #1): partial work a
-            # sub-agent wrote before SIGTERM/SIGKILL must not be silently lost.
-            if status in {"done", "cancelled"}:
-                taskmemory = self._registry.taskmemory_path(entry.task_id)
-                result_text = _append_taskmemory(result_text, taskmemory)
-
-            # Append resume hint so the parent agent knows it can follow up
-            if status == "done" and session_id:
-                result_text += (
-                    f"\n\n---\nTo continue this task's conversation, use:\n"
-                    f'python3 tools/task_tools/resume_task.py {entry.task_id} "your follow-up"'
-                )
+            result_text = self._format_result(entry, status, result_text, session_id)
 
             final_delivery_started = True
             await asyncio.shield(
@@ -987,19 +1159,19 @@ class TaskHub:
                 )
                 raise
             elapsed = time.monotonic() - t0
-            self._registry.update_status(
-                entry.task_id,
-                "cancelled",
-                interrupted=True,
-                completed_at=time.time(),
-                elapsed_seconds=elapsed,
-            )
+            if entry.cancel_requested:
+                await asyncio.shield(self._finish_cancel(entry))
+                raise
+            if self._stopping or entry.parent_agent in self._paused_agents:
+                self._registry.update_status(entry.task_id, "interrupted")
+                raise
+
             # MED #1: include any partial TASKMEMORY.md the sub-agent wrote
             # before cancellation so the parent sees the progress, not silence.
             taskmemory = self._registry.taskmemory_path(entry.task_id)
             partial_text = _append_taskmemory("", taskmemory)
             with contextlib.suppress(Exception):
-                await self._deliver(
+                await self._start_final_delivery(
                     TaskResult(
                         task_id=entry.task_id,
                         chat_id=entry.chat_id,
@@ -1020,63 +1192,76 @@ class TaskHub:
             raise
 
         except Exception as exc:
+            if entry.cancel_requested:
+                final_delivery_started = True
+                await asyncio.shield(self._finish_cancel(entry))
+                return
+            if self._stopping or entry.parent_agent in self._paused_agents:
+                self._registry.update_status(entry.task_id, "interrupted")
+                return
             logger.warning("Task failed id=%s error_type=%s", entry.task_id, type(exc).__name__)
             elapsed = time.monotonic() - t0
-            error_msg = (
-                str(exc)
-                if binding and isinstance(exc, ValueError)
-                else "Internal error (check logs)"
+            await self._report_failure(
+                entry, exc, elapsed, binding=binding, resuming=resume_session is not None
             )
-            if not binding or resume_session is None:
-                self._registry.update_status(
-                    entry.task_id,
-                    "failed",
-                    interrupted=not binding,
-                    completed_at=time.time(),
+
+    async def _report_failure(
+        self, entry: TaskEntry, exc: Exception, elapsed: float, *, binding: bool, resuming: bool
+    ) -> None:
+        error_msg = (
+            str(exc)
+            if binding and isinstance(exc, ValueError)
+            else "Internal error (check logs)"
+        )
+        if binding and resuming:
+            handler = self._result_handlers.get(entry.parent_agent)
+            if handler is not None:
+                await handler(TaskResult(
+                    task_id=entry.task_id, chat_id=entry.chat_id,
+                    parent_agent=entry.parent_agent, name=entry.name,
+                    prompt_preview=entry.prompt_preview, result_text="", status="failed",
+                    elapsed_seconds=elapsed, provider=entry.provider, model=entry.model,
+                    error=error_msg, allow_injection=False, original_prompt="",
+                    thread_id=entry.thread_id, user_id=entry.user_id, transport=entry.transport,
+                ))
+            return
+        with contextlib.suppress(Exception):
+            await self._start_final_delivery(
+                TaskResult(
+                    task_id=entry.task_id,
+                    chat_id=entry.chat_id,
+                    parent_agent=entry.parent_agent,
+                    name=entry.name,
+                    prompt_preview=entry.prompt_preview,
+                    result_text="",
+                    status="failed",
                     elapsed_seconds=elapsed,
+                    provider=entry.provider,
+                    model=entry.model,
                     error=error_msg,
+                    allow_injection=not binding,
+                    original_prompt=entry.original_prompt,
+                    thread_id=entry.thread_id,
+                    user_id=entry.user_id,
+                    transport=entry.transport,
                 )
-            with contextlib.suppress(Exception):
-                await self._deliver(
-                    TaskResult(
-                        task_id=entry.task_id,
-                        chat_id=entry.chat_id,
-                        parent_agent=entry.parent_agent,
-                        name=entry.name,
-                        prompt_preview=entry.prompt_preview,
-                        result_text="",
-                        status="failed",
-                        elapsed_seconds=elapsed,
-                        provider=entry.provider,
-                        model=entry.model,
-                        error=error_msg,
-                        allow_injection=not binding,
-                        original_prompt=entry.original_prompt,
-                        thread_id=entry.thread_id,
-                        user_id=entry.user_id,
-                        transport=entry.transport,
-                    )
-                )
+            )
 
     async def _deliver(self, result: TaskResult) -> None:
         """Deliver result to the parent agent's registered callback."""
-        if not result.chat_id and result.transport == "tg":
-            result = replace(
-                result,
-                notification_chat_id=self._notification_chats.get(result.parent_agent, 0),
-                allow_injection=False,
-                thread_id=None,
-            )
         handler = self._result_handlers.get(result.parent_agent)
         if handler is None:
             logger.warning(
-                "No result handler for parent '%s' task=%s — result lost",
+                "No result handler for parent '%s' task=%s — result retained",
                 result.parent_agent,
                 result.task_id,
             )
             return
         try:
             await handler(result)
+            entry = self._registry.get(result.task_id)
+            if entry is not None and entry.pending_result == asdict(result):
+                self._save_task_fields(entry, pending_result=None)
         except Exception:
             logger.exception(
                 "Error delivering task result id=%s to '%s'",

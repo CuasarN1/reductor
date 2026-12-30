@@ -15,7 +15,7 @@ from ductor_bot.cli.codex_cache import CodexModelCache
 from ductor_bot.cli.codex_discovery import CodexModelInfo, _parse_response
 from ductor_bot.cli.gemini_cache import GeminiModelCache
 from ductor_bot.cli.param_resolver import TaskOverrides
-from ductor_bot.cli.stream_events import ToolUseEvent
+from ductor_bot.cli.stream_events import ResultEvent, ToolUseEvent
 from ductor_bot.cli.types import AgentResponse, CLIResponse
 from ductor_bot.config import ModelPolicyConfig, ModelPolicyRule
 from ductor_bot.cron.execution import OneShotExecutionResult
@@ -584,14 +584,22 @@ async def test_no_checkpoint(workspace, tmp_path, direct, suffix):
     )
     with r.taskmemory_path(e.task_id).open("a") as out:
         out.write(suffix)
-    h._registry = r = TaskRegistry(tmp_path / "tasks.json", tmp_path / "tasks")
+    r.release_owner()
+    replacement = type(h)(
+        TaskRegistry(tmp_path / "tasks.json", tmp_path / "tasks"),
+        h._paths, cli_service=cli, config=h._config,
+    )
+    replacement.set_result_handler("main", h._result_handlers["main"])
+    replacement.set_route_handler("main", h._route_handlers["main"])
+    h = replacement
+    r = h.registry
     before = r.get(e.task_id).to_dict()
     assert before["status"] == "failed"
     cli.execute.assert_not_awaited()
     if direct:
         h.resume(e.task_id, "continue")
         await h._in_flight[e.task_id].asyncio_task
-        assert "TASKMEMORY" in r.get(e.task_id).error
+        assert "TASKMEMORY" in h._result_handlers["main"].await_args.args[0].error
     else:
         with pytest.raises(ValueError, match="TASKMEMORY"):
             await h.resume_routed(e.task_id, "continue")
@@ -782,6 +790,14 @@ async def test_hidden_model_can_keep_pin_but_never_replace_one(retired: Orchestr
 )
 async def test_uncertain_group_actor_cannot_resume(workspace, tmp_path, transport, user_id):
     _, hub, registry, cli = _setup(workspace, tmp_path, _cache(NEW))
+    if user_id is not None and type(user_id) is not int:
+        with pytest.raises(ValueError, match="user_id"):
+            registry.create(
+                replace(_submit(), chat_id=-400, transport=transport, user_id=user_id),
+                "codex", OLD,
+            )
+        cli.execute.assert_not_awaited()
+        return
     entry = registry.create(
         replace(_submit(), chat_id=-400, transport=transport, user_id=user_id), "codex", OLD
     )
@@ -871,7 +887,11 @@ async def test_queue_rechecks_automatic_and_explicit_targets(workspace, tmp_path
     hub._cli_service = orch._cli_service
     orch._cli_service.update_available_providers(frozenset({"codex"}))
     job = await orch.route_task_overrides(KEY, "run", TaskOverrides(model=pin))
+    async def stream(**_kwargs):
+        yield ResultEvent(type="result", result="done")
+
     with patch("ductor_bot.cli.service.create_cli") as factory:
+        factory.return_value.send_streaming = stream
         factory.return_value.send = AsyncMock(return_value=CLIResponse(result="done"))
         tid = await hub.submit_routed(replace(_submit(), model_override=pin or ""))
         orch._providers._codex_cache_fn = lambda: (
@@ -983,13 +1003,19 @@ async def test_automatic_task_cannot_resume_from_stale_inventory(workspace, tmp_
     orch, hub, registry, _ = _setup(workspace, tmp_path, _cache(NEW))
     hub._cli_service = orch._cli_service
     orch._cli_service.update_available_providers(frozenset({"codex"}))
+    async def stream(**_kwargs):
+        yield ResultEvent(type="result", result="done", session_id="saved")
+
     with patch("ductor_bot.cli.service.create_cli") as factory:
+        factory.return_value.send_streaming = stream
         factory.return_value.send = AsyncMock(
             return_value=CLIResponse(result="done", session_id="saved")
         )
         tid = await hub.submit_routed(_submit())
         await hub._in_flight[tid].asyncio_task
+        registry.release_owner()
         hub._registry = TaskRegistry(tmp_path / "tasks.json", tmp_path / "tasks")
+        hub._registry.acquire_owner()
         assert hub._registry.get(tid).automatic_model
         orch._providers._codex_cache_fn = lambda: None
         await hub.resume_routed(tid, "verify")
@@ -1024,7 +1050,9 @@ async def test_interruption_requires_progress_even_with_compatible_id(
     await hub.resume_routed(tid, "inspect receipt")
     await hub._in_flight[tid].asyncio_task
     assert cli.execute.await_count == 2
+    registry.release_owner()
     hub._registry = registry = TaskRegistry(tmp_path / "tasks.json", tmp_path / "tasks")
+    registry.acquire_owner()
     entry = registry.get(tid)
     assert entry.interrupted
     assert entry.session_id == "saved"
@@ -1067,8 +1095,8 @@ async def test_upgrade_with_compatible_session(workspace, tmp_path, direct, hist
     memory = tmp_path / "tasks" / "previous" / "TASKMEMORY.md"
     memory.parent.mkdir(parents=True)
     memory.write_text("## Progress\n<!-- Add progress here -->\n")
-    before = path.read_bytes()
     _, hub, registry, cli = _setup(workspace, tmp_path, _inventory(_model(NEW, default=True)))
+    before = path.read_bytes()
     entry = registry.get("previous")
     interrupted = history in {"failed", "cancelled"}
     assert entry.interrupted is interrupted

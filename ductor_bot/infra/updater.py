@@ -181,6 +181,9 @@ async def _perform_upgrade_impl(
     Refuses to upgrade dev/editable installs -- those should use ``git pull``.
     Sets ``PIP_NO_CACHE_DIR=1`` to avoid stale local wheel cache.
     """
+    from ductor_bot.infra.strict_proxy import reject_unsupported
+
+    reject_unsupported("package upgrade")
     from ductor_bot.infra.install import detect_install_mode
 
     mode = detect_install_mode()

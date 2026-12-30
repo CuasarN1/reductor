@@ -8,7 +8,7 @@ import inspect
 import logging
 import sys
 from abc import ABC, abstractmethod
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -92,6 +92,7 @@ class CLIConfig:
     topic_id: int | None = None
     user_id: int | None = None
     process_label: str = "main"
+    on_process_start: Callable[[int], None] | None = None
     # Gemini-specific auth fallback:
     gemini_api_key: str | None = None
     # Extra CLI parameters (provider-specific):

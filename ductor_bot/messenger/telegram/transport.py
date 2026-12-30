@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 
 from ductor_bot.bus.cron_sanitize import sanitize_cron_result_text
 from ductor_bot.bus.envelope import Envelope, Origin
-from ductor_bot.messenger.telegram.outbox import drain_once, enqueue_text, outbox_dir
+from ductor_bot.messenger.telegram.outbox import drain_once, enqueue_text, outbox_dir, require_sent
 from ductor_bot.messenger.telegram.sender import SendRichOpts, send_rich
 from ductor_bot.text.response_format import SEP, fmt
 
@@ -76,6 +76,8 @@ class TelegramTransport:
         chat_id: int,
         text: str,
         opts: SendRichOpts | None = None,
+        *,
+        delivery_key: str | None = None,
     ) -> None:
         o = opts or SendRichOpts()
         if o.reply_markup is not None:
@@ -91,9 +93,20 @@ class TelegramTransport:
             allowed_roots=o.allowed_roots,
             user_id=o.user_id,
             task_id=o.task_id,
+            delivery_id=delivery_key,
         )
         if delivery_id is not None:
             await drain_once(self._bot.bot_instance, root)
+            if delivery_key:
+                require_sent(
+                    root,
+                    delivery_id,
+                    chat_id=chat_id,
+                    text=text,
+                    reply_to_message_id=o.reply_to_message_id,
+                    thread_id=o.thread_id,
+                    allowed_roots=o.allowed_roots,
+                )
 
     async def _broadcast_queued(self, text: str, opts: SendRichOpts | None = None) -> None:
         for uid in self._bot._config.allowed_user_ids:
@@ -209,7 +222,7 @@ class TelegramTransport:
         opts = self._opts(env)
         name = env.metadata.get("name", env.metadata.get("task_id", "?"))
 
-        # 1. Notification (skip "waiting" — question already shown)
+        # Durable waiting results also require a verified delivery acknowledgement.
         note = ""
         if env.status == "done":
             duration = f"{env.elapsed_seconds:.0f}s"
@@ -221,12 +234,25 @@ class TelegramTransport:
         elif env.status == "failed":
             note = f"**Task `{name}` failed**\nReason: {env.metadata.get('error', 'unknown')}"
 
+        if env.status == "waiting" and env.metadata.get("delivery_checkpoint"):
+            note = f"**Task `{name}` is waiting for a reply**"
+
         if note:
-            await self._send_queued(env.chat_id, note, opts)
+            await self._send_queued(
+                env.chat_id,
+                note,
+                opts,
+                delivery_key=f"{env.envelope_id}-note" if env.envelope_id else None,
+            )
 
         # 2. Injected response (filled by bus injection for done/failed)
         if env.needs_injection and env.result_text:
-            await self._send_queued(env.chat_id, env.result_text, opts)
+            await self._send_queued(
+                env.chat_id,
+                env.result_text,
+                opts,
+                delivery_key=f"{env.envelope_id}-result" if env.envelope_id else None,
+            )
 
     async def _deliver_task_question(self, env: Envelope) -> None:
         """Deliver task question notification + injected agent response."""

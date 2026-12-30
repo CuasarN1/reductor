@@ -139,8 +139,11 @@ class MatrixTransport:
             await matrix_send_rich(self._bot.client, room_id, env.result_text)
 
     async def _deliver_task_result(self, env: Envelope) -> None:
+        durable = bool(env.metadata.get("delivery_checkpoint"))
         room_id = self._resolve_room(env)
         if not room_id:
+            if durable:
+                raise RuntimeError("No Matrix room for durable task result")
             return
         name = env.metadata.get("name", env.metadata.get("task_id", "?"))
 
@@ -155,10 +158,14 @@ class MatrixTransport:
         elif env.status == "failed":
             note = f"**Task `{name}` failed**\nReason: {env.metadata.get('error', 'unknown')}"
 
+        if env.status == "waiting" and durable:
+            note = f"**Task `{name}` is waiting for a reply**"
+        opts = MatrixSendOpts(raise_delivery_errors=durable)
+
         if note:
-            await matrix_send_rich(self._bot.client, room_id, note)
+            await matrix_send_rich(self._bot.client, room_id, note, opts)
         if env.needs_injection and env.result_text:
-            await matrix_send_rich(self._bot.client, room_id, env.result_text)
+            await matrix_send_rich(self._bot.client, room_id, env.result_text, opts)
 
     async def _deliver_task_question(self, env: Envelope) -> None:
         room_id = self._resolve_room(env)

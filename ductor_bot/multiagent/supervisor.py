@@ -416,6 +416,8 @@ class AgentSupervisor:
         users = stack.config.allowed_user_ids
         hub.set_agent_chat_id(name, users[0] if users else 0)
 
+        hub.start_maintenance()
+        hub.recover_pending()
         logger.debug("Task hub wired for agent '%s'", name)
 
     async def _rebuild_stack(self, name: str, old_stack: AgentStack) -> AgentStack:
@@ -650,6 +652,10 @@ class AgentSupervisor:
             if cancelled:
                 logger.warning("Cancelled %d in-flight async inter-agent task(s)", cancelled)
 
+        # Preserve task sessions before agent shutdown kills provider subprocesses.
+        if self._task_hub:
+            await self._task_hub.shutdown()
+
         # Stop sub-agents first, then main
         sub_names = [n for n in list(self._stacks.keys()) if n != "main"]
         for name in sub_names:
@@ -669,10 +675,6 @@ class AgentSupervisor:
 
         if self._bus:
             self._bus.unregister("main")
-
-        # Stop task hub
-        if self._task_hub:
-            await self._task_hub.shutdown()
 
         # Stop internal API
         if self._internal_api:

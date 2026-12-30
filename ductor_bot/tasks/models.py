@@ -59,7 +59,7 @@ class TaskEntry:
     prompt_preview: str
     provider: str
     model: str
-    status: str  # "running" | "done" | "failed" | "cancelled" | "waiting"
+    status: str  # running/recovering/interrupted/blocked/done/failed/cancelled/waiting
     session_id: str = ""
     created_at: float = field(default_factory=time.time)
     completed_at: float = 0.0
@@ -86,9 +86,20 @@ class TaskEntry:
     previous_session_id: str = ""
     binding_history: tuple[dict[str, str], ...] = ()
 
+    run_id: str = ""  # One delivery identity per manual turn; stable across recovery.
+    process_pid: int = 0  # -1 means launch was reserved but never checkpointed.
+    pending_result: dict[str, Any] | None = None
+    recovery_count: int = 0
+    cancel_requested: bool = False
+
     def to_dict(self) -> dict[str, object]:
         d: dict[str, object] = {
             "task_id": self.task_id,
+            "run_id": self.run_id,
+            "process_pid": self.process_pid,
+            "pending_result": self.pending_result,
+            "recovery_count": self.recovery_count,
+            "cancel_requested": self.cancel_requested,
             "chat_id": self.chat_id,
             "parent_agent": self.parent_agent,
             "name": self.name,
@@ -141,6 +152,14 @@ class TaskEntry:
             interrupted = d.get("status") in ("failed", "cancelled")
         return cls(
             task_id=d["task_id"],
+            run_id=d.get("run_id", ""),
+            process_pid=d.get(
+                "process_pid",
+                -1 if d.get("status", "running") in {"running", "recovering", "interrupted"} else 0,
+            ),
+            pending_result=d.get("pending_result"),
+            recovery_count=d.get("recovery_count", 0),
+            cancel_requested=d.get("cancel_requested", False),
             chat_id=d["chat_id"],
             parent_agent=d.get("parent_agent", "main"),
             name=d.get("name", ""),
@@ -205,6 +224,7 @@ class TaskResult:
     session_id: str = ""
     error: str = ""
     task_folder: str = ""
+    delivery_id: str = ""
     original_prompt: str = ""
     thread_id: int | None = None
     user_id: int | None = None

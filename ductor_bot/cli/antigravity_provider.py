@@ -197,6 +197,13 @@ class AntigravityCLI(BaseCLI):
             creationflags=_CREATION_FLAGS,
         )
 
+        if self._config.on_process_start is not None:
+            try:
+                self._config.on_process_start(proc.pid)
+            except BaseException:
+                force_kill_process_tree(proc.pid)
+                await proc.wait()
+                raise
         reg, tracked = self._track_process(proc)
 
         try:

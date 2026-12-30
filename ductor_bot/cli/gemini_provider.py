@@ -234,6 +234,13 @@ class GeminiCLI(BaseCLI):
                 creationflags=_CREATION_FLAGS,
             )
 
+            if self._config.on_process_start is not None:
+                try:
+                    self._config.on_process_start(process.pid)
+                except BaseException:
+                    force_kill_process_tree(process.pid)
+                    await process.wait()
+                    raise
             if process.stderr is None:
                 msg = "Gemini subprocess created without stderr pipe"
                 raise RuntimeError(msg)

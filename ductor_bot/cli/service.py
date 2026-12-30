@@ -201,6 +201,8 @@ class CLIService:
         if denial := self.dispatch_denial(request):
             return AgentResponse(result=denial, is_error=True)
 
+        if request.on_session_id is not None:
+            return await self.execute_streaming(request)
         cli = self._make_cli(request)
         logger.info(
             "CLI execute starting label=%s model=%s",
@@ -288,17 +290,20 @@ class CLIService:
             on_compact_boundary,
         )
 
+        stream = None
         try:
-            async for event in cli.send_streaming(
+            stream = cli.send_streaming(
                 prompt=request.prompt,
                 resume_session=request.resume_session,
                 continue_session=request.continue_session,
                 timeout_seconds=request.timeout_seconds,
                 timeout_controller=request.timeout_controller,
-            ):
+            )
+            async for event in stream:
                 if self._request_was_aborted(request):
                     logger.info("Streaming aborted mid-stream chat=%d", request.chat_id)
                     break
+                _record_stream_session(request, event)
                 text, result = await callbacks.dispatch(event)
                 accumulated_text += text
                 if result is not None:
@@ -310,6 +315,9 @@ class CLIService:
                 "Stream error label=%s type=%s", request.process_label, type(exc).__name__
             )
             stream_error = True
+        finally:
+            if request.on_session_id is not None and stream is not None:
+                await stream.aclose()
 
         if stream_error or result_event is None:
             return await self._handle_stream_fallback(
@@ -405,6 +413,12 @@ class CLIService:
         """Create a BaseCLI instance for the given request."""
         provider, model = self.resolve_provider(request)
 
+        if request.on_execution_target is not None:
+            request.on_execution_target(
+                provider,
+                model,
+                request.reasoning_effort_override or self._config.reasoning_effort,
+            )
         return create_cli(
             CLIConfig(
                 provider=provider,
@@ -431,6 +445,7 @@ class CLIService:
                 user_id=request.user_id,
                 transport=request.transport,
                 process_label=request.process_label,
+                on_process_start=request.on_process_start,
                 cli_parameters=[] if router else self._config.cli_parameters_for_provider(provider),
                 agent_name=self._config.agent_name,
                 interagent_port=self._config.interagent_port,
@@ -500,6 +515,17 @@ class CLIService:
             response.total_tokens,
             elapsed_ms,
         )
+
+
+def _record_stream_session(request: AgentRequest, event: StreamEvent) -> None:
+    if request.on_session_id is None:
+        return
+    sid = getattr(event, "session_id", None)
+    if not sid:
+        return
+    if request.resume_session and sid != request.resume_session:
+        raise RuntimeError("Provider changed the durable resume session")
+    request.on_session_id(sid)
 
 
 def _cli_response_to_agent_response(

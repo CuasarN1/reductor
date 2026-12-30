@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -90,6 +91,9 @@ class AgentRequest:
     preferred_model: str = ""
     automatic_model: bool = False
     context_signature: str = ""
+    on_session_id: Callable[[str], None] | None = None
+    on_process_start: Callable[[int], None] | None = None
+    on_execution_target: Callable[[str, str, str], None] | None = None
 
 
 @dataclass(frozen=True, slots=True)

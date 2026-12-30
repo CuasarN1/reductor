@@ -63,6 +63,7 @@ class _FakeInterAgentResult:
 
 @dataclass
 class _FakeTaskResult:
+    delivery_id: str = ""
     task_id: str = "t1"
     chat_id: int = 100
     parent_agent: str = "main"

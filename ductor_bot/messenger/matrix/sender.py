@@ -36,6 +36,7 @@ class MatrixSendOpts(BaseSendOpts):
 
     reply_to_event_id: str | None = None
     thread_event_id: str | None = None
+    raise_delivery_errors: bool = False
 
 
 async def send_rich(
@@ -85,21 +86,35 @@ async def send_rich(
                 }
 
             resp = await client.room_send(room_id, "m.room.message", content)
-            if hasattr(resp, "event_id"):
+            if isinstance(getattr(resp, "event_id", None), str) and resp.event_id:
                 last_event_id = resp.event_id
             else:
+                if opts.raise_delivery_errors:
+                    raise RuntimeError("Matrix text delivery was not acknowledged")
                 logger.warning("room_send failed for %s: %s", room_id, resp)
 
-    # 4. Upload and send files
+    file_event = await _send_attachments(client, room_id, files, opts)
+    last_event_id = file_event or last_event_id
+    if opts.raise_delivery_errors and not last_event_id:
+        raise RuntimeError("Matrix delivery produced no acknowledgement")
+    return last_event_id
+
+
+async def _send_attachments(
+    client: AsyncClient, room_id: str, files: list[str], opts: MatrixSendOpts
+) -> str | None:
+    last_event_id: str | None = None
     for file_path_str in files:
         file_path = path_from_file_tag(file_path_str)
         if not _file_accessible(file_path, opts.allowed_roots):
+            if opts.raise_delivery_errors:
+                raise RuntimeError("Matrix result attachment unavailable")
             continue
-
         event_id = await _upload_and_send_file(client, room_id, file_path)
         if event_id:
             last_event_id = event_id
-
+        elif opts.raise_delivery_errors:
+            raise RuntimeError("Matrix file delivery was not acknowledged")
     return last_event_id
 
 
@@ -168,7 +183,7 @@ async def _upload_and_send_file(
     }
 
     send_resp = await client.room_send(room_id, "m.room.message", content)
-    if hasattr(send_resp, "event_id"):
+    if isinstance(getattr(send_resp, "event_id", None), str) and send_resp.event_id:
         return str(send_resp.event_id)
     logger.warning("File send failed for %s in %s: %s", file_name, room_id, send_resp)
     return None

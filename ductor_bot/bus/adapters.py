@@ -8,9 +8,11 @@ observers keep producing them and these adapters convert at the boundary.
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from typing import TYPE_CHECKING
 
 from ductor_bot.bus.envelope import DeliveryMode, Envelope, LockMode, Origin
+from ductor_bot.tasks.delivery import checkpoint_path
 
 if TYPE_CHECKING:
     from ductor_bot.background.models import BackgroundResult
@@ -257,6 +259,11 @@ def from_task_result(result: TaskResult) -> Envelope:
     done/failed: acquire lock, inject into parent session.
     cancelled/timeout: unicast notification only (no injection).
     """
+    checkpoint = (
+        str(checkpoint_path(result.task_folder, result.task_id, result.delivery_id))
+        if result.delivery_id
+        else ""
+    )
     needs_inject = (
         result.allow_injection and bool(result.chat_id) and result.status in ("done", "failed")
     )
@@ -272,6 +279,7 @@ def from_task_result(result: TaskResult) -> Envelope:
     prompt = _build_task_injection_prompt(result) if needs_inject else ""
     return Envelope(
         origin=Origin.TASK_RESULT,
+        envelope_id=result.delivery_id,
         user_id=actor if result.chat_id else None,
         transport=result.transport,
         chat_id=result.chat_id or result.notification_chat_id,
@@ -289,7 +297,9 @@ def from_task_result(result: TaskResult) -> Envelope:
         model=result.model,
         session_id=result.session_id,
         metadata={
+            "delivery_payload": asdict(result),
             "task_id": result.task_id,
+            "delivery_checkpoint": checkpoint,
             "name": result.name,
             "parent_agent": result.parent_agent,
             "error": result.error,

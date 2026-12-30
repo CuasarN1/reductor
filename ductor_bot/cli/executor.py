@@ -179,6 +179,13 @@ async def run_streaming_subprocess(
         limit=4 * 1024 * 1024,
         creationflags=_CREATION_FLAGS,
     )
+    if config.on_process_start is not None:
+        try:
+            config.on_process_start(process.pid)
+        except BaseException:
+            force_kill_process_tree(process.pid)
+            await process.wait()
+            raise
     if process.stdout is None or process.stderr is None:
         msg = "Subprocess created without stdout/stderr pipes"
         raise RuntimeError(msg)
@@ -196,13 +203,16 @@ async def run_streaming_subprocess(
     )
     stderr_drain = asyncio.create_task(process.stderr.read())
 
+    stream_complete = False
     try:
         async for event in _stream_with_timeout(process, spec, line_handler):
             yield event
         stderr_bytes = await stderr_drain
+        stream_complete = True
     except TimeoutError:
         force_kill_process_tree(process.pid)
         await process.wait()
+        stream_complete = True
         timeout_s = spec.timeout_seconds or 0
         logger.warning("%s stream timed out after %.0fs", provider_label, timeout_s)
         yield ResultEvent(
@@ -212,6 +222,9 @@ async def run_streaming_subprocess(
         )
         return
     finally:
+        if not stream_complete and process.returncode is None:
+            force_kill_process_tree(process.pid)
+            await process.wait()
         if not stdin_feed.done():
             stdin_feed.cancel()
         with contextlib.suppress(BaseException):

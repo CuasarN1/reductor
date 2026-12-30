@@ -194,6 +194,8 @@ async def ensure_docker(orch: Orchestrator) -> None:
 
 async def shutdown(orch: Orchestrator) -> None:
     """Cleanup on bot shutdown."""
+    if orch._task_hub is not None:
+        await orch._task_hub.interrupt_agent(orch._cli_service._config.agent_name)
     killed = await orch._process_registry.kill_all_active()
     if killed:
         logger.info("Shutdown terminated %d active CLI process(es)", killed)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -11,11 +12,16 @@ from ductor_bot.tasks.registry import TaskRegistry
 
 
 @pytest.fixture
-def registry(tmp_path: Path) -> TaskRegistry:
-    return TaskRegistry(
+def registry(tmp_path: Path) -> Iterator[TaskRegistry]:
+    reg = TaskRegistry(
         registry_path=tmp_path / "tasks.json",
         tasks_dir=tmp_path / "tasks",
     )
+    reg.acquire_owner()
+    try:
+        yield reg
+    finally:
+        reg.release_owner()
 
 
 def _submit(prompt: str = "test prompt", name: str = "") -> TaskSubmit:
@@ -224,34 +230,71 @@ class TestDelete:
 
 
 class TestLoadRecovery:
-    def test_downgrades_stale_running(self, registry: TaskRegistry, tmp_path: Path) -> None:
+    def test_owner_handoff_reloads_latest_state(self, registry: TaskRegistry, tmp_path: Path) -> None:
+        successor = TaskRegistry(tmp_path / "tasks.json", tmp_path / "tasks")
+        with pytest.raises(RuntimeError, match="already owned"):
+            successor.acquire_owner()
+        entry = registry.create(_submit(), "claude", "opus")
+        registry.release_owner()
+        successor.acquire_owner()
+        try:
+            assert successor.get(entry.task_id) is not None
+            with pytest.raises(RuntimeError, match="no write owner"):
+                registry.update_status(entry.task_id, "failed")
+        finally:
+            successor.release_owner()
+
+    def test_binding_history_compatibility(self, registry: TaskRegistry, tmp_path: Path) -> None:
+        entry = registry.create(_submit(), "claude", "opus")
+        old = {"provider": "claude", "model": "opus", "session_id": "first"}
+        history = [old, {**old, "session_id": "second", "context": "saved"}]
+        registry.update_status(entry.task_id, "done", binding_history=history)
+        for invalid in ({**old, "context": 1}, {**old, "extra": "invalid"}):
+            with pytest.raises(ValueError, match="binding_history"):
+                registry.update_status(entry.task_id, "done", binding_history=[invalid])
+        reloaded = TaskRegistry(tmp_path / "tasks.json", tmp_path / "tasks")
+        saved = reloaded.get(entry.task_id)
+        assert saved is not None
+        assert saved.binding_history == tuple(history)
+
+    def test_read_only_reload_preserves_running_for_recovery(self, registry: TaskRegistry, tmp_path: Path) -> None:
         entry = registry.create(_submit(), "claude", "opus")
         assert entry.status == "running"
 
-        # Simulate restart
+        # Only the owning hub may initiate recovery.
         reg2 = TaskRegistry(
             registry_path=tmp_path / "tasks.json",
             tasks_dir=tmp_path / "tasks",
         )
         loaded = reg2.get(entry.task_id)
         assert loaded is not None
-        assert loaded.status == "failed"
-        assert "restarted" in loaded.error.lower()
+        assert loaded.status == "running"
+        with pytest.raises(RuntimeError, match="no write owner"):
+            reg2.update_status(entry.task_id, "failed")
 
 
 class TestCleanupOrphans:
     def test_entry_without_folder_removed(self, tmp_path: Path) -> None:
         """Registry entry whose task folder was deleted → entry dropped."""
         reg = TaskRegistry(tmp_path / "tasks.json", tmp_path / "tasks")
+        reg.acquire_owner()
         entry = reg.create(_submit(name="Ghost"), "claude", "opus")
+        reg.update_status(entry.task_id, "done")
+        reg.release_owner()
 
         # Delete the folder behind the registry's back
         import shutil
 
         shutil.rmtree(reg.task_folder(entry.task_id))
 
-        # Reload — orphan cleanup should drop the entry
+        # Only explicit cleanup by the owner should drop the entry
         reg2 = TaskRegistry(tmp_path / "tasks.json", tmp_path / "tasks")
+        assert reg2.get(entry.task_id) is not None
+        reg2.acquire_owner()
+        try:
+            assert reg2.cleanup_orphans() == 1
+        finally:
+            reg2.release_owner()
         assert reg2.get(entry.task_id) is None
 
     def test_folder_without_entry_removed(self, tmp_path: Path) -> None:
@@ -263,13 +306,22 @@ class TestCleanupOrphans:
         (orphan / "TASKMEMORY.md").write_text("leftover")
 
         # Create registry (no entries) — orphan folder should be removed
-        TaskRegistry(tmp_path / "tasks.json", tasks_dir)
+        reg = TaskRegistry(tmp_path / "tasks.json", tasks_dir)
+        assert orphan.exists()
+        reg.acquire_owner()
+        try:
+            assert reg.cleanup_orphans() == 1
+        finally:
+            reg.release_owner()
         assert not orphan.exists()
 
     def test_valid_entries_untouched(self, tmp_path: Path) -> None:
         """Entries with matching folders survive orphan cleanup."""
         reg = TaskRegistry(tmp_path / "tasks.json", tmp_path / "tasks")
+        reg.acquire_owner()
         entry = reg.create(_submit(name="Valid"), "claude", "opus")
+        reg.update_status(entry.task_id, "done")
+        reg.release_owner()
 
         # Reload — entry and folder both exist, nothing removed
         reg2 = TaskRegistry(tmp_path / "tasks.json", tmp_path / "tasks")
@@ -297,7 +349,10 @@ class TestPerAgentTasksDir:
     def test_tasks_dir_persisted_and_reloaded(self, tmp_path: Path) -> None:
         agent_dir = tmp_path / "agents" / "sub1" / "workspace" / "tasks"
         reg = TaskRegistry(tmp_path / "tasks.json", tmp_path / "tasks")
+        reg.acquire_owner()
         entry = reg.create(_submit(name="Persistent"), "claude", "opus", tasks_dir=agent_dir)
+        reg.update_status(entry.task_id, "done")
+        reg.release_owner()
 
         # Reload registry — stored tasks_dir should be used
         reg2 = TaskRegistry(tmp_path / "tasks.json", tmp_path / "tasks")
@@ -319,14 +374,19 @@ class TestPerAgentTasksDir:
         """Orphan cleanup scans per-agent task dirs too."""
         agent_dir = tmp_path / "agents" / "sub1" / "workspace" / "tasks"
         reg = TaskRegistry(tmp_path / "tasks.json", tmp_path / "tasks")
+        reg.acquire_owner()
         entry = reg.create(_submit(name="Agent"), "claude", "opus", tasks_dir=agent_dir)
+        reg.update_status(entry.task_id, "done")
 
         # Create an orphan folder in the agent's tasks dir
         orphan = agent_dir / "deadbeef"
         orphan.mkdir(parents=True)
         (orphan / "TASKMEMORY.md").write_text("leftover")
 
-        removed = reg.cleanup_orphans()
+        try:
+            removed = reg.cleanup_orphans()
+        finally:
+            reg.release_owner()
         assert removed == 1
         assert not orphan.exists()
         # Real entry folder untouched
@@ -338,11 +398,20 @@ class TestPerAgentTasksDir:
 
         agent_dir = tmp_path / "agents" / "sub1" / "workspace" / "tasks"
         reg = TaskRegistry(tmp_path / "tasks.json", tmp_path / "tasks")
+        reg.acquire_owner()
         entry = reg.create(_submit(name="Ghost"), "claude", "opus", tasks_dir=agent_dir)
+        reg.update_status(entry.task_id, "done")
+        reg.release_owner()
 
         # Delete folder behind registry's back
         shutil.rmtree(reg.task_folder(entry.task_id))
 
-        # Reload — orphan cleanup should drop the entry
+        # Only explicit cleanup by the owner should drop the entry
         reg2 = TaskRegistry(tmp_path / "tasks.json", tmp_path / "tasks")
+        assert reg2.get(entry.task_id) is not None
+        reg2.acquire_owner()
+        try:
+            assert reg2.cleanup_orphans() == 1
+        finally:
+            reg2.release_owner()
         assert reg2.get(entry.task_id) is None

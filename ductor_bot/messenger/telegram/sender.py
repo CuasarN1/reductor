@@ -228,13 +228,36 @@ async def send_rich(
             logger.warning("Failed to attach button keyboard in send_rich")
 
     for fp in file_paths:
-        await send_file(
+        send = _send_file_strict if o.raise_network_errors else send_file
+        await send(
             bot,
             chat_id,
             path_from_file_tag(fp),
             allowed_roots=o.allowed_roots,
             thread_id=o.thread_id,
         )
+
+
+async def _send_file_strict(
+    bot: Bot,
+    chat_id: int,
+    path: Path,
+    *,
+    allowed_roots: Sequence[Path] | None = None,
+    thread_id: int | None = None,
+) -> None:
+    """A queued payload is incomplete until its attachment send succeeds."""
+    if allowed_roots is not None and not is_path_safe(path, allowed_roots):
+        raise PermissionError("Queued attachment outside allowed roots")
+    if not await asyncio.to_thread(path.is_file):
+        raise FileNotFoundError("Queued attachment unavailable")
+    await _send_by_mode(
+        bot,
+        chat_id,
+        path,
+        upload_mode=_select_telegram_upload_mode(path, guess_mime(path)),
+        thread_id=thread_id,
+    )
 
 
 async def send_file(

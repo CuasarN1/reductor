@@ -9,6 +9,7 @@ from typing import Protocol, runtime_checkable
 
 from ductor_bot.bus.envelope import DeliveryMode, Envelope, LockMode, Origin
 from ductor_bot.bus.lock_pool import LockPool
+from ductor_bot.tasks.delivery import DeliveryCheckpoint
 
 logger = logging.getLogger(__name__)
 
@@ -139,7 +140,37 @@ class MessageBus:
 
     async def _process(self, envelope: Envelope) -> None:
         """Inject if needed, then deliver."""
-        if envelope.needs_injection and self._injector and envelope.prompt:
+        claimed = envelope.metadata.get("delivery_checkpoint")
+        checkpoint = (
+            DeliveryCheckpoint(
+                envelope.metadata.get("task_folder", ""),
+                envelope.metadata.get("task_id", ""),
+                envelope.envelope_id,
+                claimed,
+                envelope.metadata.get(
+                    "delivery_payload",
+                    {
+                        "chat_id": envelope.chat_id,
+                        "topic_id": envelope.topic_id,
+                        "prompt": envelope.prompt,
+                        "result_text": envelope.result_text,
+                        "status": envelope.status,
+                        "provider": envelope.provider,
+                        "model": envelope.model,
+                        "session_id": envelope.session_id,
+                        "transport": envelope.transport,
+                    },
+                ),
+            )
+            if claimed
+            else None
+        )
+        saved = checkpoint.read() if checkpoint else None
+        if saved and saved.get("state") == "done":
+            return
+        if saved and saved.get("state") == "prepared":
+            envelope.result_text = saved["result_text"]
+        elif envelope.needs_injection and self._injector and envelope.prompt:
             label = f"{envelope.origin.value}:{envelope.envelope_id}"
             try:
                 response = await self._injector.inject_prompt(
@@ -161,14 +192,20 @@ class MessageBus:
                 if not envelope.result_text:
                     envelope.result_text = f"Error processing {envelope.origin.value} result"
 
+        if checkpoint:
+            checkpoint.save({"state": "prepared", "result_text": envelope.result_text})
         if self._pre_deliver:
             await self._pre_deliver(envelope)
 
         await self._deliver(envelope)
+        if checkpoint:
+            checkpoint.save({"state": "done"})
 
-    async def _deliver(self, envelope: Envelope) -> None:  # noqa: C901
+    async def _deliver(self, envelope: Envelope) -> None:  # noqa: C901, PLR0912 -- transport failure policy
         """Route to the correct transport(s) with cascading fallback."""
         if not self._transports:
+            if envelope.metadata.get("delivery_checkpoint"):
+                raise RuntimeError("No transport for durable task result")
             logger.warning(
                 "No transports registered — envelope lost: origin=%s chat=%d",
                 envelope.origin.value,
@@ -198,10 +235,14 @@ class MessageBus:
             matching = list(self._transports)
             others = []
 
+        if not matching and envelope.metadata.get("delivery_checkpoint"):
+            raise RuntimeError("Target transport unavailable for durable task result")
         for transport in matching:
             try:
                 await transport.deliver(envelope)
             except Exception:
+                if envelope.metadata.get("delivery_checkpoint"):
+                    raise
                 logger.exception(
                     "Transport delivery failed: origin=%s transport=%s",
                     envelope.origin.value,

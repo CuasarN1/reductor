@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import secrets
 import shutil
@@ -12,9 +13,9 @@ from typing import Any
 
 from ductor_bot.cli.types import ModelSelectionOrigin
 from ductor_bot.config import AUTO_MODEL_SELECTOR
-from ductor_bot.i18n import t
-from ductor_bot.infra.json_store import atomic_json_save, load_json
 from ductor_bot.tasks.models import TaskEntry, TaskSubmit, normalise_priority
+from ductor_bot.tasks.ownership import RegistryOwner, durable_save
+from ductor_bot.tasks.validation import unique_object, validate_registry
 
 logger = logging.getLogger(__name__)
 
@@ -27,32 +28,71 @@ class TaskRegistry:
     """Persistent registry for background task metadata.
 
     Follows the same atomic-JSON pattern as ``NamedSessionRegistry``.
-    On load, stale ``"running"`` entries are downgraded to ``"failed"``.
+    Loading is read-only; the owning TaskHub performs restart recovery.
     """
 
     def __init__(self, registry_path: Path, tasks_dir: Path) -> None:
         self._path = registry_path
         self._tasks_dir = tasks_dir
         self._entries: dict[str, TaskEntry] = {}
+        self._owner: RegistryOwner | None = None
+        self._needs_migration = False
         self._load()
-        self._cleanup_orphans()
 
     def _load(self) -> None:
-        data = load_json(self._path)
-        if data is None:
+        # A failed reload poisons mutations even if a caller catches the error.
+        # Keep the previous cache intact for diagnostics; never expose a partial load.
+        self._loaded = False
+        try:
+            text = self._path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            if self._entries:
+                raise ValueError("Task registry disappeared; refusing to overwrite") from None
+            self._loaded = True
             return
-        for raw in data.get("tasks", []):
-            try:
-                entry = TaskEntry.from_dict(raw)
-            except (KeyError, TypeError):
-                logger.warning("Skipping corrupt task entry")
-                continue
-            if entry.status == "running":
-                entry.status = "failed"
-                entry.interrupted = True
-                entry.error = "Bot restarted while task was running. " + t("model.checkpoint")
-                logger.info("Downgraded stale running task %s to failed", entry.task_id)
-            self._entries[entry.task_id] = entry
+        except (OSError, UnicodeError) as exc:
+            raise ValueError("Unreadable task registry; refusing to overwrite") from exc
+        try:
+            data = json.loads(text, object_pairs_hook=unique_object)
+            records = validate_registry(data, self._tasks_dir)
+            needs_migration = data.get("schema_version", 1) == 1
+            entries = {raw["task_id"]: TaskEntry.from_dict(raw) for raw in records}
+        except (ValueError, KeyError, TypeError, OverflowError, RecursionError) as exc:
+            raise ValueError(
+                "Corrupt task registry schema or entries; refusing to overwrite"
+            ) from exc
+        self._entries = entries
+        self._needs_migration = needs_migration
+        self._loaded = True
+
+    def _require_owner(self) -> None:
+        if not self._loaded:
+            raise ValueError("Task registry load failed; mutations and cleanup are disabled")
+        if self._owner is None:
+            raise RuntimeError("Task registry has no write owner")
+        self._owner.assert_owned()
+
+    def acquire_owner(self) -> None:
+        """Fence concurrent hubs before reload or any mutation."""
+        if self._owner is not None:
+            self._owner.assert_owned()
+            return
+        owner = RegistryOwner(self._path.with_suffix(".owner.lock"))
+        try:
+            self._load()
+            self._owner = owner
+            if self._needs_migration:
+                self._persist()
+                self._needs_migration = False
+        except BaseException:
+            self._owner = None
+            owner.close()
+            raise
+
+    def release_owner(self) -> None:
+        owner, self._owner = self._owner, None
+        if owner is not None:
+            owner.close()
 
     def cleanup_orphans(self) -> int:
         """Remove orphaned entries and folders so nothing is left dangling.
@@ -61,11 +101,15 @@ class TaskRegistry:
         """
         return self._cleanup_orphans()
 
-    def _cleanup_orphans(self) -> int:
+    def _cleanup_orphans(self) -> int:  # noqa: C901 -- preserve active and undelivered records
+        self._require_owner()
         removed = 0
 
         # 1. Registry entry without folder → drop entry
         for task_id in list(self._entries):
+            entry = self._entries[task_id]
+            if entry.status not in _FINISHED_STATUSES or entry.pending_result is not None:
+                continue
             if not self.task_folder(task_id).is_dir():
                 logger.info("Removing orphan registry entry %s (no folder)", task_id)
                 del self._entries[task_id]
@@ -85,7 +129,9 @@ class TaskRegistry:
             for child in tasks_dir.iterdir():
                 if child.is_dir() and child.name not in known:
                     logger.info("Removing orphan task folder %s (no registry entry)", child.name)
+                    self._require_owner()
                     shutil.rmtree(child, ignore_errors=True)
+                    self._require_owner()
                     removed += 1
 
         if removed:
@@ -93,10 +139,26 @@ class TaskRegistry:
         return removed
 
     def _persist(self) -> None:
+        self._require_owner()
         data: dict[str, Any] = {
+            "schema_version": 2,
             "tasks": [e.to_dict() for e in self._entries.values()],
         }
-        atomic_json_save(self._path, data)
+        validate_registry(data, self._tasks_dir)
+        try:
+            durable_save(self._path, data, fence=self._require_owner)
+        except BaseException:
+            # Publication may have happened, or a new owner may have committed.
+            # Never overwrite canonical state or return to a writable old cache.
+            if self._owner is not None:
+                self._owner.close()
+            try:
+                self._load()  # diagnostic reconciliation only; no write authority
+            except (ValueError, OSError):
+                self._entries = {}
+            finally:
+                self._loaded = False
+            raise
 
     def bind_execution(  # noqa: PLR0913  -- one complete persisted identity
         self,
@@ -115,6 +177,7 @@ class TaskRegistry:
         automatic_model: bool = False,
     ) -> TaskEntry:
         """Durably commit one complete task execution identity in a single save."""
+        self._require_owner()
         current = self._entries.get(task_id)
         if current is None:
             raise ValueError(f"Task '{task_id}' not found")
@@ -166,22 +229,9 @@ class TaskRegistry:
             ),
             status=status,
         )
-        updated = {**self._entries, task_id: bound}
-        try:
-            atomic_json_save(
-                self._path,
-                {"tasks": [entry.to_dict() for entry in updated.values()]},
-                durable=True,
-            )
-        except BaseException:
-            # A directory fsync can fail after os.replace succeeded.  Align
-            # memory with the complete on-disk identity so later error
-            # handling cannot overwrite it with an old unattributed session.
-            disk = load_json(self._path)
-            if disk is not None and any(raw == bound.to_dict() for raw in disk.get("tasks", [])):
-                self._entries = updated
-            raise
-        self._entries = updated
+        validate_registry({"schema_version": 2, "tasks": [bound.to_dict()]}, self._tasks_dir)
+        self._entries[task_id] = bound
+        self._persist()
         return bound
 
     def create(  # noqa: PLR0913  -- task entry fields have natural multi-arity
@@ -199,6 +249,7 @@ class TaskRegistry:
         *tasks_dir* overrides the default tasks directory (for per-agent isolation).
         *priority* is coerced via ``normalise_priority`` (unknown ⇒ background).
         """
+        self._require_owner()
         task_id = secrets.token_hex(4)
         resolved_dir = tasks_dir or self._tasks_dir
         entry = TaskEntry(
@@ -210,6 +261,7 @@ class TaskRegistry:
             provider=provider,
             model=model,
             status="running",
+            run_id=secrets.token_hex(16),
             original_prompt=submit.prompt,
             thinking=thinking,
             tasks_dir=str(resolved_dir),
@@ -236,7 +288,9 @@ class TaskRegistry:
 
         # Create task folder with TASKMEMORY.md and rule files
         folder = self.task_folder(task_id)
+        self._require_owner()
         folder.mkdir(parents=True, exist_ok=True)
+        self._require_owner()
         _seed_task_folder(folder, entry, submit.prompt, provider, model)
 
         self._persist()
@@ -256,7 +310,11 @@ class TaskRegistry:
 
     def list_active(self, chat_id: int | None = None) -> list[TaskEntry]:
         """Return tasks with status 'running'."""
-        entries = [e for e in self._entries.values() if e.status == "running"]
+        entries = [
+            e
+            for e in self._entries.values()
+            if e.status in {"running", "recovering", "interrupted"}
+        ]
         if chat_id is not None:
             entries = [e for e in entries if e.chat_id == chat_id]
         return sorted(entries, key=lambda e: e.created_at)
@@ -276,25 +334,35 @@ class TaskRegistry:
 
     def update_status(self, task_id: str, status: str, **kwargs: object) -> None:
         """Update a task's status and optional fields."""
+        self._require_owner()
         entry = self._entries.get(task_id)
         if entry is None:
             return
+        proposed = entry.to_dict()
+        proposed["status"] = status
+        proposed.update(kwargs)
+        if status == "interrupted":
+            proposed["interrupted"] = True
         incoming = kwargs.get("session_id")
         if incoming and entry.session_id and incoming != entry.session_id:
-            entry.previous_session_id = entry.session_id
-            entry.binding_history += (
-                {
-                    "model": entry.model,
-                    "provider": entry.provider,
-                    "session_id": entry.session_id,
-                    "context": entry.context_signature,
-                },
-            )
-        entry.status = status
-        for key, value in kwargs.items():
-            if hasattr(entry, key):
-                setattr(entry, key, value)
-        self._persist()
+            proposed["previous_session_id"] = entry.session_id
+            proposed["binding_history"] = [
+                *entry.binding_history,
+                {"model": entry.model, "provider": entry.provider, "session_id": entry.session_id},
+            ]
+        validate_registry({"schema_version": 2, "tasks": [proposed]}, self._tasks_dir)
+        original = entry.to_dict()
+        replacement = TaskEntry.from_dict(proposed)
+        for key in entry.__dataclass_fields__:
+            setattr(entry, key, getattr(replacement, key))
+        try:
+            self._persist()
+        except BaseException:
+            if self._loaded:
+                restored = TaskEntry.from_dict(original)
+                for key in entry.__dataclass_fields__:
+                    setattr(entry, key, getattr(restored, key))
+            raise
 
     def task_folder(self, task_id: str) -> Path:
         """Return the task's metadata folder.
@@ -316,7 +384,11 @@ class TaskRegistry:
         cutoff = time.time() - max_age_hours * 3600
         to_remove: list[str] = []
         for task_id, entry in self._entries.items():
-            if entry.status in _FINISHED_STATUSES and entry.created_at < cutoff:
+            if (
+                entry.status in _FINISHED_STATUSES
+                and entry.pending_result is None
+                and entry.created_at < cutoff
+            ):
                 to_remove.append(task_id)
         return self._remove_entries(to_remove, "cleanup_old")
 
@@ -326,8 +398,13 @@ class TaskRegistry:
         Only tasks with status done/failed/cancelled can be deleted.
         Returns ``True`` if deleted, ``False`` if not found or not deletable.
         """
+        self._require_owner()
         entry = self._entries.get(task_id)
-        if entry is None or entry.status not in _FINISHED_STATUSES:
+        if (
+            entry is None
+            or entry.status not in _FINISHED_STATUSES
+            or entry.pending_result is not None
+        ):
             return False
         self._remove_entries([task_id], "delete")
         return True
@@ -336,7 +413,7 @@ class TaskRegistry:
         """Remove all finished tasks (done/failed/cancelled) regardless of age."""
         to_remove: list[str] = []
         for task_id, entry in self._entries.items():
-            if entry.status not in _FINISHED_STATUSES:
+            if entry.status not in _FINISHED_STATUSES or entry.pending_result is not None:
                 continue
             if chat_id is not None and entry.chat_id != chat_id:
                 continue
@@ -345,6 +422,7 @@ class TaskRegistry:
 
     def _remove_entries(self, task_ids: list[str], label: str) -> int:
         """Delete entries and their folders from the registry."""
+        self._require_owner()
         # Resolve folder paths before deleting entries (entries carry per-agent
         # tasks_dir overrides that task_folder() needs).
         folders = {tid: self.task_folder(tid) for tid in task_ids}
@@ -352,7 +430,9 @@ class TaskRegistry:
             del self._entries[task_id]
             folder = folders[task_id]
             if folder.is_dir():
+                self._require_owner()
                 shutil.rmtree(folder, ignore_errors=True)
+                self._require_owner()
         if task_ids:
             self._persist()
             logger.info("%s removed %d task(s)", label, len(task_ids))

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -310,7 +311,7 @@ async def test_old_blank_json_user_origin_migrates_to_policy_origin(
 async def test_routed_resume_binds_identity_and_clears_unknown_id_in_one_durable_write(
     workspace: tuple[DuctorPaths, AgentConfig], tmp_path: Path
 ) -> None:
-    from ductor_bot.infra.json_store import atomic_json_save
+    from ductor_bot.tasks.ownership import durable_save
 
     _orch, hub, registry, cli = _setup(workspace, tmp_path, _cache("gpt-new"))
     entry = registry.create(_submit(), "", "")
@@ -320,16 +321,15 @@ async def test_routed_resume_binds_identity_and_clears_unknown_id_in_one_durable
     registry.update_status(entry.task_id, "failed", session_id="unknown-legacy-id")
     snapshots: list[tuple[str, str, str, str]] = []
 
-    def observe(path: Path, data: object, *, durable: bool = False) -> None:
-        atomic_json_save(path, data, durable=durable)
-        if durable:
-            loaded = TaskRegistry(tmp_path / "tasks.json", tmp_path / "tasks").get(entry.task_id)
-            assert loaded is not None
-            snapshots.append(
-                (loaded.provider, loaded.model, loaded.session_id, loaded.model_selection_origin)
-            )
+    def observe(path: Path, data: dict, *, fence: Callable[[], None]) -> None:
+        durable_save(path, data, fence=fence)
+        loaded = TaskRegistry(tmp_path / "tasks.json", tmp_path / "tasks").get(entry.task_id)
+        assert loaded is not None
+        snapshots.append(
+            (loaded.provider, loaded.model, loaded.session_id, loaded.model_selection_origin)
+        )
 
-    with patch("ductor_bot.tasks.registry.atomic_json_save", side_effect=observe):
+    with patch("ductor_bot.tasks.registry.durable_save", side_effect=observe):
         await hub.resume_routed(entry.task_id, "continue")
         await asyncio.sleep(0.1)
     assert snapshots
@@ -353,7 +353,7 @@ async def test_registry_write_failure_keeps_old_targetless_state_and_skips_cli(
     )
     registry.update_status(entry.task_id, "failed", session_id="unknown-legacy-id")
     with (
-        patch("ductor_bot.tasks.registry.atomic_json_save", side_effect=OSError("write failed")),
+        patch("ductor_bot.tasks.registry.durable_save", side_effect=OSError("write failed")),
         pytest.raises(OSError, match="write failed"),
     ):
         await hub.resume_routed(entry.task_id, "continue")
@@ -444,7 +444,7 @@ async def test_saved_target_retains_attributed_session_on_routed_resume(
 async def test_context_change_clears_session_in_same_identity_write(
     workspace: tuple[DuctorPaths, AgentConfig], tmp_path: Path
 ) -> None:
-    from ductor_bot.infra.json_store import atomic_json_save
+    from ductor_bot.tasks.ownership import durable_save
 
     _orch, hub, registry, cli = _setup(workspace, tmp_path, _cache("gpt-new"))
     entry = registry.create(_submit(), "codex", "gpt-new")
@@ -468,14 +468,13 @@ async def test_context_change_clears_session_in_same_identity_write(
     hub.set_route_handler("main", route)
     snapshots: list[tuple[int | None, str]] = []
 
-    def observe(path: Path, data: object, *, durable: bool = False) -> None:
-        atomic_json_save(path, data, durable=durable)
-        if durable:
-            loaded = TaskRegistry(tmp_path / "tasks.json", tmp_path / "tasks").get(entry.task_id)
-            assert loaded is not None
-            snapshots.append((loaded.context_window, loaded.session_id))
+    def observe(path: Path, data: dict, *, fence: Callable[[], None]) -> None:
+        durable_save(path, data, fence=fence)
+        loaded = TaskRegistry(tmp_path / "tasks.json", tmp_path / "tasks").get(entry.task_id)
+        assert loaded is not None
+        snapshots.append((loaded.context_window, loaded.session_id))
 
-    with patch("ductor_bot.tasks.registry.atomic_json_save", side_effect=observe):
+    with patch("ductor_bot.tasks.registry.durable_save", side_effect=observe):
         await hub.resume_routed(entry.task_id, "continue")
         await asyncio.sleep(0.1)
     assert snapshots[0] == (300_000, "")
@@ -556,8 +555,12 @@ async def test_emulated_windows_routed_resume_commits_and_executes(
     registry.update_status(entry.task_id, "failed", session_id="unknown-legacy-id")
     with (
         patch("ductor_bot.infra.atomic_io._native_windows", return_value=True),
+        patch("ductor_bot.tasks.ownership.os", wraps=os) as platform_os,
         patch("ductor_bot.infra.atomic_io.os.open", wraps=os.open) as opened,
     ):
+        platform_os.name = "nt"
+        platform_os.O_RDONLY = os.O_RDONLY
+        platform_os.O_NOFOLLOW = os.O_NOFOLLOW
         await hub.resume_routed(entry.task_id, "continue")
         await asyncio.sleep(0.1)
     assert all(str(call.args[0]) != str(tmp_path) for call in opened.call_args_list)
@@ -583,8 +586,8 @@ async def test_retired_task_resumes_from_checkpoint_after_restart(
     registry.taskmemory_path(entry.task_id).write_text(
         "# Task\n## Progress\nPayment sent. Only verify the receipt."
     )
-    registry = TaskRegistry(tmp_path / "tasks.json", tmp_path / "tasks")
-    hub._registry = registry
+    await hub.shutdown()
+    orch, hub, registry, cli = _setup(workspace, tmp_path, _cache("gpt-next"))
     assert registry.get(entry.task_id).status == "failed"
 
     async def verify(request: AgentRequest) -> AgentResponse:
