@@ -62,3 +62,41 @@ async def test_drain_once_keeps_item_after_network_error(tmp_path: Path) -> None
     payload = json.loads((tmp_path / "retry" / f"{delivery_id}.json").read_text())
     assert payload["attempts"] == 1
     assert payload["next_retry_at"] == before["next_retry_at"] + 30.0
+
+
+async def test_upgrade_v021_preserves_pending_delivery_and_retry_time(tmp_path: Path) -> None:
+    import os
+
+    from ductor_bot.messenger.telegram.outbox import assert_quiescent, drain_once
+
+    root = tmp_path
+    queue = root / "legacy-id.json"
+    old = {
+        "delivery_id": "legacy-id",
+        "chat_id": 100,
+        "task_id": "work",
+        "user_id": 42,
+        "transport": "tg",
+        "reply_to_message_id": None,
+        "thread_id": None,
+        "allowed_roots": None,
+        "text": "finished",
+        "status": "pending",
+        "attempts": 2,
+        "created_at": 1.0,
+        "updated_at": 2.0,
+        "next_retry_at": 62.0,
+    }
+    raw = json.dumps(old).encode()
+    queue.write_bytes(raw)
+    queue.chmod(0o644)
+    bot = MagicMock()
+    bot.send_message = AsyncMock(return_value=MagicMock(message_id=7))
+    assert await drain_once(bot, root, now=61) == 0
+    assert await drain_once(bot, root, now=62) == 1
+    assert await drain_once(bot, root, now=63) == 0
+    bot.send_message.assert_awaited_once()
+    assert queue.read_bytes() == raw
+    if os.name != "nt":
+        assert queue.stat().st_mode & 0o777 == 0o600
+    assert_quiescent(root)

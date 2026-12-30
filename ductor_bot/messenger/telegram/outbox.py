@@ -40,6 +40,7 @@ _FIELDS = _PAYLOAD | {
 
 
 _ROUTING_FIELDS = {"task_id", "user_id", "transport"}
+_V021_FIELDS = (_FIELDS | _ROUTING_FIELDS) - {"schema_version", "deduplicate"}
 
 
 def outbox_dir(ductor_home: Path) -> Path:
@@ -63,6 +64,9 @@ def _routing_integer(value: object) -> bool:
 
 def _validate_item(raw: bytes, delivery_id: str) -> dict[str, Any]:
     item = decode(raw)
+    if set(item) == _V021_FIELDS:
+        # Keep the original queued bytes, retry count, and delivery identity.
+        item.update(schema_version=1, deduplicate=False)
     if (
         set(item) not in (_FIELDS, _FIELDS | _ROUTING_FIELDS)
         or type(item["schema_version"]) is not int

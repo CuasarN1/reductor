@@ -462,6 +462,34 @@ class PosixReceiptDirectory:
         self.check()
         return raw
 
+    def _secure_legacy_queue(self, name: str, validate: Callable[[bytes, str], object]) -> None:
+        """Tighten pre-0.22 queue permissions only after checking owner and content."""
+        info = self._stat(name)
+        if stat.S_IMODE(info.st_mode) == 0o600:
+            return
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.geteuid()
+            or info.st_nlink != 1
+            or stat.S_IMODE(info.st_mode) not in (0o640, 0o644)
+        ):
+            raise ValueError("Unsafe legacy queue file")
+        self.check()
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=self.fd)
+        with os.fdopen(fd, "rb") as stream:
+            if _signature(os.fstat(fd)) != _signature(info):
+                raise ValueError("Legacy queue changed on open")
+            raw = stream.read()
+            if "schema_version" in decode(raw):
+                raise ValueError("Unsafe versioned queue permissions")
+            validate(raw, name.removesuffix(".json"))
+            self.check()
+            if _signature(self._stat(name)) != _signature(info):
+                raise ValueError("Legacy queue changed during validation")
+            os.fchmod(fd, 0o600)
+            os.fsync(fd)
+        self.check()
+
     def recover_publications(self, validate: Callable[[bytes, str], object]) -> None:
         """Publish complete private queue residues; leave partial/conflicting data.
 
@@ -473,6 +501,9 @@ class PosixReceiptDirectory:
         import logging
 
         for name in sorted(self.names()):
+            if self.fd >= 0 and name.endswith(".json"):
+                self._secure_legacy_queue(name, validate)
+                continue
             if not re.fullmatch(r"\.receipt-[0-9a-f]{32}", name):
                 continue
             self.check()
